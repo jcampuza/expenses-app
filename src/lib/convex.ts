@@ -19,7 +19,7 @@ import type {
 } from "convex/server";
 
 /* `{} extends FunctionArgs<...>` is Convex's optional-args check. */
-/* eslint-disable @typescript-eslint/no-empty-object-type */
+/* oxlint-disable typescript/no-empty-object-type */
 
 const ConvexContext = createContext<{
   client: ConvexClient;
@@ -49,9 +49,7 @@ export function ConvexSessionProvider(props: {
       return props.sessionKey;
     },
     keyed: true,
-    children: (sessionKey: string) => {
-      // A one-argument callback selects Show's keyed render-function form.
-      void sessionKey;
+    children: (_sessionKey: string) => {
       const client = (props.createClient ?? getConvexClient)();
       onCleanup(() => {
         querySnapshots.delete(client);
