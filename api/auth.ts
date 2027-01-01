@@ -1,8 +1,111 @@
-import { WorkOS } from "@workos-inc/node";
+import {
+  WorkOS,
+  OauthException,
+  type AuthenticationResponse,
+} from "@workos-inc/node";
+import { sealData } from "iron-session";
+import { createHmac } from "node:crypto";
+import { previewUrl, workosClientId } from "../shared/workos.js";
 
 const sessionKey = "__Host-expensemate";
 const flowKey = "__Host-expensemate-flow";
 const sessionLifetime = 7 * 24 * 60 * 60;
+
+function authConfig(url: URL) {
+  if (url.protocol !== "https:") return;
+  if (process.env.VERCEL_ENV === "preview") {
+    const hosts = [process.env.VERCEL_URL, process.env.VERCEL_BRANCH_URL];
+    const password = process.env.WORKOS_PREVIEW_COOKIE_PASSWORD;
+    if (
+      !hosts.includes(url.host) ||
+      !/^expenses-[a-z0-9-]+-jcampuzas-projects\.vercel\.app$/.test(url.host) ||
+      !password ||
+      password.length < 32 ||
+      process.env.WORKOS_API_KEY
+    )
+      return;
+    // PKCE public client: preview code never needs a WorkOS API key.
+    return {
+      origin: url.origin,
+      clientId: workosClientId(previewUrl),
+      cookiePassword: createHmac("sha256", password)
+        .update(url.origin)
+        .digest("hex"),
+      key: undefined,
+    };
+  }
+  const origin = process.env.WORKOS_APP_ORIGIN;
+  const clientId = process.env.WORKOS_CLIENT_ID;
+  const key = process.env.WORKOS_API_KEY;
+  const cookiePassword = process.env.WORKOS_COOKIE_PASSWORD;
+  if (
+    origin !== url.origin ||
+    !clientId ||
+    !key ||
+    !cookiePassword ||
+    cookiePassword.length < 32
+  )
+    return;
+  return { origin, clientId, key, cookiePassword };
+}
+
+// The Node SDK requires an API key for automatic sealing. In public-client
+// mode seal the same session fields using the AuthKit iron-session format.
+function sealPreview(
+  {
+    accessToken,
+    refreshToken,
+    user,
+    organizationId,
+    authenticationMethod,
+    impersonator,
+  }: AuthenticationResponse,
+  password: string,
+) {
+  return sealData(
+    {
+      accessToken,
+      refreshToken,
+      user,
+      organizationId,
+      authenticationMethod,
+      impersonator,
+    },
+    { password, ttl: sessionLifetime },
+  );
+}
+
+async function rotatePreview(
+  auth: WorkOS["userManagement"],
+  sessionData: string,
+  cookiePassword: string,
+  clientId: string,
+) {
+  const previous = await auth.getSessionFromCookie({
+    sessionData,
+    cookiePassword,
+  });
+  if (!previous?.refreshToken)
+    return { authenticated: false, retryable: false } as const;
+  try {
+    const response = await auth.authenticateWithRefreshToken({
+      clientId,
+      refreshToken: previous.refreshToken,
+      organizationId: previous.organizationId,
+    });
+    return {
+      authenticated: true,
+      sealedSession: await sealPreview(response, cookiePassword),
+    } as const;
+  } catch (error) {
+    return {
+      authenticated: false,
+      retryable: !(
+        error instanceof OauthException && error.error === "invalid_grant"
+      ),
+    } as const;
+  }
+}
 
 // The client only receives a short-lived access token for Convex. The sealed
 // session (including the rotating refresh token) stays in a host-only cookie.
@@ -26,24 +129,13 @@ export async function handleAuth(request: Request) {
       throw new Error("Session exceeds browser cookie limit");
     headers.append("Set-Cookie", line);
   };
-  const origin = process.env.WORKOS_APP_ORIGIN;
-  const clientId = process.env.WORKOS_CLIENT_ID;
-  const key = process.env.WORKOS_API_KEY;
-  const cookiePassword = process.env.WORKOS_COOKIE_PASSWORD;
   const url = new URL(request.url);
-  if (
-    !origin ||
-    origin !== url.origin ||
-    url.protocol !== "https:" ||
-    !clientId ||
-    !key ||
-    !cookiePassword ||
-    cookiePassword.length < 32
-  )
-    return fail(404);
+  const config = authConfig(url);
+  if (!config) return fail(404);
+  const { origin, clientId, key, cookiePassword } = config;
 
   try {
-    const auth = new WorkOS(key, { clientId }).userManagement;
+    const auth = new WorkOS({ apiKey: key, clientId }).userManagement;
     if (request.method === "GET") {
       const flow = cookie(flowKey);
       if (!flow) return fail(400);
@@ -53,12 +145,15 @@ export async function handleAuth(request: Request) {
       set(flowKey, "", 0);
       const code = url.searchParams.get("code");
       if (code) {
-        const { sealedSession } = await auth.authenticateWithCode({
+        const response = await auth.authenticateWithCode({
           clientId,
           code,
           codeVerifier,
-          session: { sealSession: true, cookiePassword },
+          session: key ? { sealSession: true, cookiePassword } : undefined,
         });
+        const sealedSession = key
+          ? response.sealedSession
+          : await sealPreview(response, cookiePassword);
         if (!sealedSession) return fail(502);
         set(sessionKey, sealedSession, sessionLifetime);
       }
@@ -95,7 +190,9 @@ export async function handleAuth(request: Request) {
     const session = auth.loadSealedSession({ sessionData, cookiePassword });
     let result = await session.authenticate();
     if (action === "refresh" || !result.authenticated) {
-      const refreshed = await session.refresh();
+      const refreshed = key
+        ? await session.refresh()
+        : await rotatePreview(auth, sessionData, cookiePassword, clientId);
       if (!refreshed.authenticated) {
         if (refreshed.retryable) return fail(503);
         set(sessionKey, "", 0);

@@ -14,7 +14,7 @@ ExpenseMate is a Vite single-page app built with Solid 2.0 and a Convex backend.
 
 ### Session and rendering boundaries
 
-`ConvexSessionProvider` owns one Convex client and component tree per WorkOS session ID. Token refreshes retain that tree. Logout or switching sessions closes the old client and disposes its snapshots and form state. Production uses sealed, rotating server session cookies; non-production uses AuthKit JS development mode with local storage and `/callback`. Query snapshot keys use Convex function names and serialized Convex values; a live `null` is authoritative.
+`ConvexSessionProvider` owns one Convex client and component tree per WorkOS session ID. Token refreshes retain that tree. Logout or switching sessions closes the old client and disposes its snapshots and form state. Production and Vercel previews use sealed, rotating server session cookies. Preview uses the staging public client and a separate host-bound sealing key (see README). Local development uses AuthKit JS development mode with local storage and `/callback`. Query snapshot keys use Convex function names and serialized Convex values; a live `null` is authoritative.
 
 Expense lists key rows by expense ID. The browser subscribes to one Convex page and a separate full balance. Search input is debounced; changing the connection, payer or search resets the page. Edit forms own their draft values so server updates cannot reset unsaved input. Dialogs use native `showModal()` for focus containment and background inertness.
 
