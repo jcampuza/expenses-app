@@ -49,6 +49,8 @@ WORKOS_APP_ORIGIN=
 WORKOS_CLIENT_ID=
 WORKOS_API_KEY=
 WORKOS_COOKIE_PASSWORD=
+# Preview only, at least 32 random bytes
+WORKOS_PREVIEW_COOKIE_PASSWORD=
 ```
 
 Vercel also uses `CONVEX_DEPLOY_KEY` and `CONVEX_DEPLOYMENT` for CLI deployments.
@@ -96,14 +98,15 @@ The `ws` override covers versions pinned by Convex and viem. The TypeScript pars
 
 ## Authentication
 
-`shared/workos.ts` chooses the WorkOS auth flow from the Convex deployment URL:
+`src/lib/auth.tsx` chooses the WorkOS auth flow. `shared/workos.ts` maps allowed Convex deployment URLs to their WorkOS client ID and issuer, also used by `convex/auth.config.ts`:
 
-- The exact `productionUrl` deployment uses server sessions through `/api/auth`.
-- Approved non-production deployments use AuthKit JS with `devMode: true` and redirect to `/callback`.
+- Production (`productionUrl`) uses server sessions through `/api/auth` with the confidential production client.
+- Vercel Preview (`VERCEL_ENV=preview`) also uses server sessions through `/api/auth`, with the staging public client and PKCE. It uses `WORKOS_PREVIEW_COOKIE_PASSWORD` and no WorkOS API key; cookies are host-only and sealed with a key derived from that secret and the request origin.
+- Local development and other approved non-production deployments use AuthKit JS with `devMode: true` and `/callback`. That browser development client stores refresh tokens in local storage; never point production at staging credentials or use staging data in production.
 
-Production requires `WORKOS_APP_ORIGIN`, `WORKOS_CLIENT_ID`, `WORKOS_API_KEY`, and an independent `WORKOS_COOKIE_PASSWORD`. Use separate credentials for staging, and use test data only there. The browser development client stores refresh tokens in local storage; never point production at staging credentials.
+Production requires `WORKOS_APP_ORIGIN`, `WORKOS_CLIENT_ID`, `WORKOS_API_KEY`, and an independent `WORKOS_COOKIE_PASSWORD`. Preview requires `WORKOS_PREVIEW_COOKIE_PASSWORD` (at least 32 random bytes) plus Vercel system URL variables, and must not have production `WORKOS_*` values or `WORKOS_API_KEY` (`api/auth` disables Preview auth when `WORKOS_API_KEY` is present). Use test data only in staging.
 
-Register the deployed origin for CORS and sign-out, and its `/callback` URL for sign-in. Configure the WorkOS JWT template with signed profile claims:
+Register the deployed origin for CORS and sign-out, and `${origin}/api/auth` as the sign-in redirect URI for server sessions. `/callback` is the post-login client route; local AuthKit JS dev mode uses it directly. Preview staging registration is below. Configure the WorkOS JWT template with signed profile claims:
 
 ```jsonc
 {
@@ -145,15 +148,17 @@ Frontend deployments are managed from the Vercel dashboard:
 
 If an existing Vercel project still has a TanStack Start (or other SSR) framework preset, switch it to Vite or Other and set the output directory to `dist/client`. Preview deploys need `VITE_CONVEX_URL` for the isolated preview backend.
 
-Set all four `WORKOS_*` variables in Vercel Production only. Never put `WORKOS_API_KEY` or `WORKOS_COOKIE_PASSWORD` in the frontend build environment. `shared/workos.ts` rejects any deployment other than the exact `productionUrl` or approved non-production deployments.
+Set `WORKOS_APP_ORIGIN`, `WORKOS_CLIENT_ID`, `WORKOS_API_KEY`, and `WORKOS_COOKIE_PASSWORD` in Vercel Production only. Never expose server secrets in the frontend build environment. `shared/workos.ts` rejects unknown Convex deployment URLs.
 
-Preview uses a separate `WORKOS_PREVIEW_COOKIE_PASSWORD` secret (32 random bytes or more) and the staging public client with PKCE. Keep the production API key out of Preview. Enable Vercel system environment variables and Git Fork Protection. Approve only trusted builds. In WorkOS staging register `https://expenses-*-jcampuzas-projects.vercel.app/api/auth` for sign-in and the same origin without `/api/auth` for sign-out. Keep a concrete default for each. The server accepts only the current deployment URL and its branch URL. Share the branch URL for ongoing tests; Vercel Deployment Protection may require a Vercel share link for outside testers.
+Preview uses only `WORKOS_PREVIEW_COOKIE_PASSWORD` (32 random bytes or more), Vercel system URL variables, the isolated staging backend, and the staging public client with PKCE; keep the production API key and production `WORKOS_*` values out of Preview. The server accepts only the current `VERCEL_URL` and `VERCEL_BRANCH_URL` hostnames matching `expenses-*-jcampuzas-projects.vercel.app` and derives the sealing key per origin. Enable Vercel system environment variables and Git Fork Protection. Approve only trusted builds. In WorkOS staging register `https://expenses-*-jcampuzas-projects.vercel.app/api/auth` for sign-in and the same origin without `/api/auth` for sign-out. Keep a concrete default for each. Share the branch URL for ongoing tests; Vercel Deployment Protection may require a Vercel share link for outside testers.
 
 Production uses `CONVEX_DEPLOY_KEY` scoped to **Production**; previews skip Convex deployment. See the [Convex Vercel deployment guide](https://docs.convex.dev/production/hosting/vercel) for key setup.
 
-`.github/workflows/build.yml` runs lint, typecheck, format check, tests, and build on pushes to `main` and pull requests. It does not deploy.
+`.github/workflows/build.yml` runs lint, typecheck, format check, tests, browser tests, and build on pushes to `main` and pull requests. It does not deploy.
 
-The checked-in production Vercel command runs the frontend build with the production Convex URL, deploys the Convex functions after a successful build, and then lets Vercel publish the frontend. Preview builds skip Convex deploys. Keep `bun run build` as the frontend-only command for local builds and CI. Before the first release of server-side search, follow the [expense index rollout](docs/architecture.md#expense-index-rollout).
+The checked-in production Vercel command runs the frontend build with the production Convex URL, deploys the Convex functions after a successful build, and then lets Vercel publish the frontend. Preview builds skip Convex deploys. Keep `bun run build` as the frontend-only command for local builds and CI.
+
+Before merging the search UI, follow the [expense index rollout](docs/architecture.md#expense-index-rollout) for the backup, backend-only deployment, migration, verification and rollback procedure. Keep the compatible Convex backend deployed if rolling back Vercel.
 
 ## Production Checklist
 
@@ -163,9 +168,10 @@ Before deploying production, verify:
 - `WORKOS_CLIENT_ID` and `WORKOS_API_KEY` come from the production WorkOS environment. Generate `WORKOS_COOKIE_PASSWORD` independently from at least 32 random bytes.
 - `VITE_CONVEX_URL` points to the production Convex deployment
 - WorkOS redirects are restricted to the canonical production origin
-- WorkOS redirect and post-logout URLs match the deployed origin (`/api/auth` and `/`)
+- WorkOS sign-in redirect and post-logout URLs match the deployed origin (`/api/auth` for server sessions and `/` for sign-out)
 - direct loads of `/`, `/dashboard`, `/dashboard/connection/:connectionId`, and `/settings` work
 - Convex queries, mutations, and realtime updates work from the deployed origin
+- staged backend rollouts use a verified production target, backup, dry run, backfill, and compatibility verification before merge; Vercel Instant Rollback is reserved for the frontend while the forward-compatible backend stays deployed
 
 ## Notes
 

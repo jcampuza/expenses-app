@@ -127,7 +127,11 @@ test("summary, payer filters, and text search match legacy items", async () => {
     [alice.client, { _id: b, name: "Bob" }, 50],
     [bob.client, { _id: a, name: "Alice" }, -50],
   ] as const) {
-    expect(await sum(c, id)).toEqual({ user, totalBalance: total });
+    expect(await sum(c, id)).toEqual({
+      user,
+      totalBalance: total,
+      ledgerVersion: 4,
+    });
   }
   for (const payer of ["all", "mine", "theirs"] as Payer[]) {
     for (const [user, uid] of [
@@ -225,6 +229,101 @@ test("pending and quarantined expenses only block their own pair", async () => {
   await expect(page(alice.client, ac)).rejects.toThrow(/requires review/);
   expect((await page(alice.client, id)).page).toHaveLength(1);
   expect((await sum(alice.client, id)).totalBalance).toBe(50);
+  const dashboard = await alice.client.query(connected, {
+    allowUnavailable: true,
+  });
+  expect(dashboard.find((row) => row.connectionId === id)?.totalBalance).toBe(
+    50,
+  );
+  expect(
+    dashboard.find((row) => row.connectionId === ac)?.totalBalance,
+  ).toBeNull();
+  await expect(alice.client.query(connected, {})).rejects.toThrow(
+    /requires review/,
+  );
+});
+
+test("quarantine clears all stale links, including fourth and later participants", async () => {
+  const t = makeTest();
+  const { alice, a, b } = await makePair(t);
+  const c = await createUser(t, "user_c", "C");
+  const d = await createUser(t, "user_d", "D");
+  const ad = await connect(alice.client, d.client, d.userId);
+  const broken = await t.run(async (ctx) => {
+    const expenseId = await ctx.db.insert("expenses", {
+      name: "Import",
+      date: "2026-01-01",
+      paidBy: a,
+      totalCost: 10,
+      currency: "USD",
+    });
+    for (const userId of [a, b, c.userId, d.userId])
+      await ctx.db.insert("user_expenses", {
+        expenseId,
+        userId,
+        otherUserId: userId === d.userId ? a : undefined,
+        amountPaid: 0,
+        amountOwed: 5,
+      });
+    return expenseId;
+  });
+  expect(
+    (await t.mutation(internal.expenseIndex.backfill, { dryRun: false }))
+      .invalid,
+  ).toEqual([broken]);
+  const rows = await t.run((ctx) =>
+    ctx.db
+      .query("user_expenses")
+      .withIndex("by_expense", (q) => q.eq("expenseId", broken))
+      .take(5),
+  );
+  expect(rows).toHaveLength(4);
+  expect(rows.every((row) => row.otherUserId === undefined)).toBe(true);
+  for (const reader of [alice.client, d.client]) {
+    await expect(sum(reader, ad)).rejects.toThrow(/requires review/);
+    await expect(page(reader, ad)).rejects.toThrow(/requires review/);
+  }
+});
+
+test("one-sided and orphaned share imports cannot silently change totals", async () => {
+  const t = makeTest();
+  const { alice, bob, a, id } = await makePair(t);
+  const expense = await add(alice.client, id, a);
+  const row = (await old(alice.client, id)).items[0].userAExpense;
+  await t.run((ctx) =>
+    ctx.db.patch("user_expenses", row._id, { otherUserId: undefined }),
+  );
+  for (const reader of [alice.client, bob.client])
+    await expect(sum(reader, id)).rejects.toThrow(/requires review/);
+  await t.mutation(internal.expenseIndex.backfill, {
+    dryRun: false,
+    retryId: expense._id,
+  });
+  expect((await sum(alice.client, id)).totalBalance).toBe(50);
+  await t.run((ctx) => ctx.db.delete("expenses", expense._id));
+  for (const reader of [alice.client, bob.client])
+    await expect(sum(reader, id)).rejects.toThrow(/requires review/);
+});
+
+test("ledger version invalidates navigation on another participant's writes", async () => {
+  const t = makeTest();
+  const { alice, bob, b, id } = await makePair(t);
+  const version = async () => (await sum(alice.client, id)).ledgerVersion;
+  expect(await version()).toBe(0);
+  const row = await add(bob.client, id, b, { name: "किताब" });
+  expect((await page(alice.client, id, "किताब")).page).toHaveLength(1);
+  expect(await version()).toBe(1);
+  await bob.client.mutation(updateQ, {
+    connectionId: id,
+    id: row._id,
+    paidBy: b,
+    splitEqually: true,
+    name: "שָׁלוֹם",
+  });
+  expect(await version()).toBe(2);
+  expect((await page(alice.client, id, "שָׁלוֹם")).page).toHaveLength(1);
+  await bob.client.mutation(deleteQ, { id: row._id });
+  expect(await version()).toBe(3);
 });
 
 test("orders mixed-offset and date-only expenses by instant", async () => {
@@ -458,7 +557,7 @@ test("summary and search enforce auth and isolate connections", async () => {
     [A, ac, { _id: c, name: "Charlie" }, 130],
     [C, ac, { _id: a, name: "Alice" }, -130],
   ] as const) {
-    expect(await sum(reader, id)).toEqual({ user, totalBalance });
+    expect(await sum(reader, id)).toMatchObject({ user, totalBalance });
   }
   const abOld = await old(A, ab);
   const abAll = await all(A, ab);

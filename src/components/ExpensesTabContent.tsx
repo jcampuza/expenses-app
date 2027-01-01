@@ -21,7 +21,7 @@ import { Separator } from "@/components/ui/separator";
 import { VisuallyHidden } from "@/components/ui/visually-hidden";
 import { useScrollDirection } from "@/hooks/use-scroll-direction";
 import { CATEGORY } from "@/lib/categories";
-import { cn } from "@/lib/utils";
+import { cn, parseExpenseDate } from "@/lib/utils";
 import { Id } from "@convex/_generated/dataModel";
 import { api } from "@convex/_generated/api";
 import { createMutation, createQuery } from "@/lib/convex";
@@ -84,7 +84,7 @@ function PayerFilterButton(props: {
         props.onSelect(props.option.value);
       }}
       class={cn(
-        "h-7 rounded-sm px-3 shadow-none hover:bg-background/80 hover:text-foreground",
+        "h-11 rounded-sm px-3 shadow-none hover:bg-background/80 hover:text-foreground sm:h-7",
         selected() && "bg-background text-foreground shadow-sm",
       )}
     >
@@ -93,42 +93,17 @@ function PayerFilterButton(props: {
   );
 }
 
-function SharedExpenseCard(props: {
-  item: SharedExpenseItem;
-  connectionId: Id<"user_connections">;
-  otherUserId: Accessor<Id<"users">>;
-}) {
-  const me = useCurrentUser();
-  const currentUserId = () => me()._id;
-  const currentUserExpense = () =>
-    props.item.userAExpense.userId === currentUserId()
-      ? props.item.userAExpense
-      : props.item.userBExpense;
-  const otherUserExpense = () =>
-    props.item.userAExpense.userId === currentUserId()
-      ? props.item.userBExpense
-      : props.item.userAExpense;
-  const splitEqually = () =>
-    currentUserExpense().amountOwed > 0 && otherUserExpense().amountOwed > 0;
-
-  return (
-    <EditExpenseDialogButton
-      otherUserId={props.otherUserId()}
-      connectionId={props.connectionId}
-      id={props.item.expense._id}
-      name={props.item.expense.name}
-      date={new Date(props.item.expense.date)}
-      updatedAt={props.item.expense.updatedAt}
-      category={props.item.expense.category ?? null}
-      totalCost={props.item.expense.totalCost}
-      currency={props.item.expense.currency}
-      originalCurrency={props.item.expense.originalCurrency}
-      originalTotalCost={props.item.expense.originalTotalCost}
-      balance={props.item.balance}
-      paidBy={props.item.expense.paidBy}
-      splitEqually={splitEqually()}
-    />
-  );
+function expenseDetails(item: SharedExpenseItem) {
+  return {
+    ...item.expense,
+    id: item.expense._id,
+    date: parseExpenseDate(item.expense.date),
+    category: item.expense.category ?? null,
+    balance: item.balance,
+    splitEqually:
+      item.expense.splitEqually ??
+      (item.userAExpense.amountOwed > 0 && item.userBExpense.amountOwed > 0),
+  };
 }
 
 function PaginationControls(props: {
@@ -147,16 +122,20 @@ function PaginationControls(props: {
         type="button"
         variant="outline"
         size="sm"
+        class="h-11 sm:h-8"
         disabled={!props.canPrevious}
         onClick={() => props.onPrevious()}
       >
         Previous
       </Button>
-      <span class="text-sm text-muted-foreground">Page {props.pageNumber}</span>
+      <span aria-live="polite" class="text-sm text-muted-foreground">
+        Page {props.pageNumber}
+      </span>
       <Button
         type="button"
         variant="outline"
         size="sm"
+        class="h-11 sm:h-8"
         disabled={!props.canNext}
         onClick={() => props.onNext()}
       >
@@ -177,10 +156,31 @@ function ExpenseSearchResults(props: {
   onPrevious: () => void;
   onNext: (continueCursor: string) => void;
   onFirst: () => void;
+  onLedgerChange: () => void;
+  onDeleted: () => void;
 }) {
+  // Keep drafts alive when a remote write moves the card off this page.
+  const [draft, setDraft] = createSignal<
+    | (ReturnType<typeof expenseDetails> & {
+        connectionId: Id<"user_connections">;
+        otherUserId: Id<"users">;
+      })
+    | null
+  >(null);
   const summary = createQuery(api.expenses.getSharedSummary, () => ({
     connectionId: props.connectionId,
   }));
+  // Cursor boundaries refer to the ledger at the time they were collected.
+  // Restart without moving focus when either participant changes the ledger.
+  let seenVersion: number | undefined;
+  createEffect(
+    () => summary()?.ledgerVersion,
+    (version) => {
+      if (seenVersion !== undefined && version !== seenVersion)
+        props.onLedgerChange();
+      seenVersion = version;
+    },
+  );
   const results = createQuery(api.expenses.searchSharedExpenses, () => ({
     connectionId: props.connectionId,
     search: props.search,
@@ -207,9 +207,10 @@ function ExpenseSearchResults(props: {
             const indexing = () => result().indexing;
             const hasItems = () => result().page.length > 0;
             const queryPending = () => isPending(() => results());
+            const busy = () => props.filterPending || queryPending();
+            const canPrevious = () => !busy() && props.canPrevious;
             const canNext = () =>
-              !props.filterPending &&
-              !queryPending() &&
+              !busy() &&
               !result().isDone &&
               !indexing() &&
               result().continueCursor.length > 0 &&
@@ -222,19 +223,27 @@ function ExpenseSearchResults(props: {
                   : "No expenses match this view.";
 
             return (
-              <>
+              <div aria-busy={busy() ? "true" : "false"}>
+                <VisuallyHidden>
+                  <span role="status">
+                    {busy() ? "Loading expenses..." : ""}
+                  </span>
+                </VisuallyHidden>
                 <Show
                   when={hasItems()}
                   fallback={
                     <div class="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground">
                       <p role="status">{emptyMessage()}</p>
-                      <Show when={props.pageNumber > 1}>
+                      <Show when={!indexing() && props.pageNumber > 1}>
                         <Button
                           type="button"
                           variant="outline"
                           size="sm"
-                          class="mt-3"
-                          onClick={() => props.onFirst()}
+                          class="mt-3 h-11 sm:h-8"
+                          disabled={busy()}
+                          onClick={() => {
+                            if (!busy()) props.onFirst();
+                          }}
                         >
                           Return to first page
                         </Button>
@@ -242,30 +251,64 @@ function ExpenseSearchResults(props: {
                     </div>
                   }
                 >
-                  <div class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+                  <div
+                    class={cn(
+                      "grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3",
+                      busy() && "opacity-60",
+                    )}
+                  >
                     <For
                       each={result().page}
                       keyed={(item) => item.expense._id}
                     >
                       {(expenseItem) => (
-                        <SharedExpenseCard
-                          item={expenseItem()}
-                          connectionId={props.connectionId}
-                          otherUserId={() => summaryResult().user._id}
-                        />
+                        <button
+                          type="button"
+                          class="w-full text-left disabled:cursor-wait"
+                          disabled={busy()}
+                          onClick={() => {
+                            if (!busy())
+                              setDraft({
+                                ...expenseDetails(expenseItem()),
+                                connectionId: props.connectionId,
+                                otherUserId: summaryResult().user._id,
+                              });
+                          }}
+                        >
+                          <ExpenseItem {...expenseDetails(expenseItem())} />
+                        </button>
                       )}
                     </For>
                   </div>
                 </Show>
+                <Show
+                  when={draft()?.connectionId === props.connectionId && draft()}
+                  keyed
+                >
+                  {(item) => (
+                    <EditExpenseDialog
+                      {...item}
+                      open
+                      onOpenChange={(open) => {
+                        if (!open) setDraft(null);
+                      }}
+                      onDeleted={props.onDeleted}
+                    />
+                  )}
+                </Show>
 
                 <PaginationControls
                   pageNumber={props.pageNumber}
-                  canPrevious={props.canPrevious}
+                  canPrevious={canPrevious()}
                   canNext={canNext()}
-                  onPrevious={() => props.onPrevious()}
-                  onNext={() => props.onNext(result().continueCursor)}
+                  onPrevious={() => {
+                    if (!busy()) props.onPrevious();
+                  }}
+                  onNext={() => {
+                    if (!busy()) props.onNext(result().continueCursor);
+                  }}
                 />
-              </>
+              </div>
             );
           }}
         </Show>
@@ -302,6 +345,15 @@ export function ConnectionExpenseList(props: {
     return stack[stack.length - 1] ?? null;
   };
   let searchInput: HTMLInputElement | undefined;
+  const focusSearch = () => {
+    queueMicrotask(() => {
+      queueMicrotask(() => {
+        if (searchInput?.isConnected) {
+          searchInput.focus({ preventScroll: true });
+        }
+      });
+    });
+  };
 
   createEffect(
     () => currentKey(),
@@ -350,6 +402,7 @@ export function ConnectionExpenseList(props: {
   });
 
   const handlePrevious = () => {
+    if (filterPending()) return;
     const stack = cursors();
     if (stack.length <= 1) return;
     searchInput?.scrollIntoView({ block: "center" });
@@ -372,12 +425,14 @@ export function ConnectionExpenseList(props: {
   };
 
   const handleFirst = () => {
+    if (filterPending()) return;
     if (cursors().length <= 1) return;
     searchInput?.scrollIntoView({ block: "center" });
     setPagination({
       key: currentKey(),
       cursors: FIRST_PAGE_CURSORS,
     });
+    focusSearch();
   };
 
   return (
@@ -394,6 +449,7 @@ export function ConnectionExpenseList(props: {
             maxlength={expenseSearchLimit}
             placeholder="Search by name or category"
             aria-label="Search expenses"
+            class="h-11 sm:h-9"
             onInput={(event) => setSearchTerm(event.currentTarget.value)}
           />
           <kbd class="pointer-events-none absolute top-1/2 right-2 hidden -translate-y-1/2 rounded border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground md:block">
@@ -401,7 +457,11 @@ export function ConnectionExpenseList(props: {
           </kbd>
         </div>
 
-        <div class="grid grid-cols-3 rounded-md bg-muted p-1 text-muted-foreground sm:w-auto">
+        <div
+          role="group"
+          aria-label="Filter by payer"
+          class="grid grid-cols-3 rounded-md bg-muted p-1 text-muted-foreground sm:w-auto"
+        >
           <For each={PAYER_FILTER_OPTIONS}>
             {(option) => (
               <PayerFilterButton
@@ -426,11 +486,14 @@ export function ConnectionExpenseList(props: {
               <p class="font-medium text-destructive">
                 Couldn't load expenses.
               </p>
+              <p class="mt-1 text-muted-foreground">
+                Try a narrower search or restart from the first page.
+              </p>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                class="mt-3"
+                class="mt-3 h-11 sm:h-8"
                 onClick={() => {
                   setPagination({
                     key: currentKey(),
@@ -468,6 +531,14 @@ export function ConnectionExpenseList(props: {
             onPrevious={handlePrevious}
             onNext={handleNext}
             onFirst={handleFirst}
+            onLedgerChange={() => {
+              setPagination((state) =>
+                state.cursors.length > 1
+                  ? { ...state, cursors: FIRST_PAGE_CURSORS }
+                  : state,
+              );
+            }}
+            onDeleted={focusSearch}
           />
         </Loading>
       </Errored>
@@ -536,7 +607,11 @@ export function AddExpenseDialogButton(props: {
 
           <div class="flex flex-col justify-end gap-3 sm:flex-row sm:gap-2">
             <DialogClose>
-              <Button type="button" variant="outline" class="w-full sm:w-auto">
+              <Button
+                type="button"
+                variant="outline"
+                class="h-11 w-full sm:h-9 sm:w-auto"
+              >
                 Cancel
               </Button>
             </DialogClose>
@@ -544,8 +619,9 @@ export function AddExpenseDialogButton(props: {
               type="submit"
               form="add-expense-form"
               disabled={addExpense.isPending()}
+              aria-busy={addExpense.isPending() ? "true" : "false"}
               variant="default"
-              class="w-full sm:w-auto"
+              class="h-11 w-full sm:h-9 sm:w-auto"
             >
               {addExpense.isPending() ? "Submitting..." : "Add expense"}
             </Button>
@@ -691,55 +767,14 @@ function getWhoPaidExpenseDetails(
   };
 }
 
-type EditExpenseDialogButtonProps = {
+type EditExpenseDialogProps = ReturnType<typeof expenseDetails> & {
   otherUserId: Id<"users">;
   connectionId: Id<"user_connections">;
-  id: Id<"expenses">;
-  name: string;
-  date: Date;
-  updatedAt?: string;
-  category: string | null;
-  totalCost: number;
-  currency: string;
-  originalCurrency?: string;
-  originalTotalCost?: number;
-  balance: number;
-  paidBy: Id<"users">;
-  splitEqually: boolean;
+  onDeleted?: () => void;
 };
 
-function EditExpenseDialogButton(props: EditExpenseDialogButtonProps) {
-  const [open, setOpen] = createSignal(false);
-
-  return (
-    <>
-      <button
-        type="button"
-        class="w-full text-left"
-        onClick={() => setOpen(true)}
-      >
-        <ExpenseItem
-          name={props.name}
-          date={props.date}
-          updatedAt={props.updatedAt}
-          category={props.category}
-          paidBy={props.paidBy}
-          splitEqually={props.splitEqually}
-          totalCost={props.totalCost}
-          originalCurrency={props.originalCurrency}
-          originalTotalCost={props.originalTotalCost}
-          balance={props.balance}
-        />
-      </button>
-      <Show when={open()}>
-        <EditExpenseDialog {...props} open={open()} onOpenChange={setOpen} />
-      </Show>
-    </>
-  );
-}
-
 function EditExpenseDialog(
-  props: EditExpenseDialogButtonProps & {
+  props: EditExpenseDialogProps & {
     open: boolean;
     onOpenChange: (open: boolean) => void;
   },
@@ -750,6 +785,8 @@ function EditExpenseDialog(
     category: props.category ?? CATEGORY.None,
     totalCost: props.originalTotalCost ?? props.totalCost,
     currency: props.originalCurrency ?? props.currency,
+    exchangeRate: props.exchangeRate,
+    conversionDate: props.conversionDate,
     paidBy: props.paidBy,
     splitEqually: props.splitEqually,
   }));
@@ -768,10 +805,12 @@ function EditExpenseDialog(
       "Are you sure you want to delete this expense?",
     );
     if (!confirmed) return;
+    const onDeleted = props.onDeleted;
     void (async () => {
       const result = await deleteExpense.mutate({ id: props.id });
       if (result.ok) {
         props.onOpenChange(false);
+        onDeleted?.();
         return;
       }
       toast({
@@ -834,7 +873,8 @@ function EditExpenseDialog(
                 type="button"
                 variant="outline"
                 disabled={actionIsInProgress()}
-                class="w-full sm:w-auto"
+                aria-busy={actionIsInProgress() ? "true" : "false"}
+                class="h-11 w-full sm:h-9 sm:w-auto"
               >
                 Cancel
               </Button>
@@ -844,7 +884,8 @@ function EditExpenseDialog(
               type="button"
               onClick={handleDelete}
               disabled={actionIsInProgress()}
-              class="w-full sm:w-auto"
+              aria-busy={deleteExpense.isPending() ? "true" : "false"}
+              class="h-11 w-full sm:h-9 sm:w-auto"
             >
               {deleteExpense.isPending() ? "Deleting..." : "Delete"}
             </Button>
@@ -852,7 +893,8 @@ function EditExpenseDialog(
               type="submit"
               form={formId()}
               disabled={actionIsInProgress()}
-              class="w-full sm:w-auto"
+              aria-busy={updateExpense.isPending() ? "true" : "false"}
+              class="h-11 w-full sm:h-9 sm:w-auto"
             >
               {updateExpense.isPending() ? "Saving..." : "Save"}
             </Button>

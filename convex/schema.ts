@@ -9,6 +9,7 @@ export default defineSchema({
     totalCost: v.number(),
     currency: v.string(),
     paidBy: v.id("users"),
+    splitEqually: v.optional(v.boolean()),
 
     originalCurrency: v.optional(v.string()),
     originalTotalCost: v.optional(v.number()),
@@ -51,6 +52,7 @@ export default defineSchema({
     inviterUserId: v.id("users"),
     inviteeUserId: v.id("users"),
     acceptedAt: v.string(), // ISO string
+    ledgerVersion: v.optional(v.number()),
   })
     .index("by_inviter_and_invitee", ["inviterUserId", "inviteeUserId"])
     .index("by_invitee", ["inviteeUserId"]),

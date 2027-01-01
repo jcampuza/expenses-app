@@ -141,6 +141,20 @@ test("the tool exchanges the caller token and sends only the delegated token to 
   expect(outbound.mock.calls.at(-1)?.[0]).toBe(balanceApi);
 });
 
+test("unavailable ledgers do not hide other balances or look settled", () => {
+  expect(
+    summarize([
+      { name: "A", totalBalance: null },
+      { name: "B", totalBalance: -10 },
+    ]),
+  ).toEqual({
+    balances: [
+      { name: "A", amountUSD: null, direction: "unavailable" },
+      { name: "B", amountUSD: 10, direction: "you_owe" },
+    ],
+  });
+});
+
 test("ambiguous names, unknown names and rounded balances", () => {
   const data = [
     { name: "Robin", totalBalance: 29.105 },

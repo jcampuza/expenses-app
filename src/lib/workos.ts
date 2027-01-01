@@ -45,6 +45,7 @@ export async function createWorkOSClient(
 
   function handleStorage(event: StorageEvent) {
     if (event.key === `workos:refresh-token:${clientId}` && !event.newValue) {
+      window.removeEventListener("storage", handleStorage);
       signedOut();
       client.dispose();
     }

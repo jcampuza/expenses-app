@@ -7,6 +7,7 @@ import {
   pairBalance,
 } from "./queries";
 import { getMeDocument } from "./helpers";
+import { LedgerReviewRequired, participantRows } from "./expenseIndex";
 
 export const getConnectionById = query({
   args: { id: v.id("user_connections") },
@@ -44,19 +45,23 @@ export const getConnectionById = query({
 });
 
 export const getConnectedUsers = query({
-  args: {},
+  args: { allowUnavailable: v.optional(v.boolean()) },
   returns: v.array(
     v.object({
       connectionId: v.id("user_connections"),
       userId: v.id("users"),
       name: v.string(),
-      totalBalance: v.number(),
+      totalBalance: v.union(v.number(), v.null()),
     }),
   ),
-  handler: async (ctx) => {
+  handler: async (ctx, { allowUnavailable }) => {
     const me = await getMeDocument(ctx);
 
-    return connectionBalances(ctx, me._id);
+    const balances = await connectionBalances(ctx, me._id);
+    // Legacy dashboards would coerce null to zero and show a false net balance.
+    if (!allowUnavailable && balances.some((row) => row.totalBalance === null))
+      throw new LedgerReviewRequired();
+    return balances;
   },
 });
 
@@ -67,6 +72,7 @@ export async function connectionBalances(ctx: QueryCtx, userId: Id<"users">) {
     return [];
   }
 
+  const pending = participantRows(ctx, userId);
   const result = await Promise.all(
     connections.map(async (connection) => {
       const otherUserId =
@@ -75,7 +81,10 @@ export async function connectionBalances(ctx: QueryCtx, userId: Id<"users">) {
           : connection.inviteeUserId;
 
       const [totalBalance, otherUser] = await Promise.all([
-        pairBalance(ctx, userId, otherUserId),
+        pairBalance(ctx, userId, otherUserId, pending).catch((error) => {
+          if (error instanceof LedgerReviewRequired) return null;
+          throw error;
+        }),
         ctx.db.get("users", otherUserId),
       ]);
 

@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import { calculateExpenseAmounts } from "../shared/expenseAmounts";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type QueryCtx } from "./_generated/server";
 
@@ -38,46 +39,102 @@ export function publicShare({
   return share;
 }
 
-export function assertNotQuarantined(expense: Doc<"expenses">) {
-  if (expense.indexState === "quarantined")
-    throw new Error(
-      "This ledger requires review before a balance can be shown",
-    );
+export class LedgerReviewRequired extends Error {
+  constructor() {
+    super("This ledger requires review before a balance can be shown");
+  }
 }
 
-// The normal path reads only the empty range for this user. During rollout
-// check pending shares against their expense, ignoring orphaned share rows.
+export function assertNotQuarantined(expense: Doc<"expenses">) {
+  if (expense.indexState === "quarantined") throw new LedgerReviewRequired();
+}
+
+export function validLedgerEntry(
+  expense: Doc<"expenses">,
+  shares: Doc<"user_expenses">[],
+) {
+  if (
+    shares.length !== 2 ||
+    shares[0].userId === shares[1].userId ||
+    !shares.some((row) => row.userId === expense.paidBy) ||
+    !Number.isFinite(expense.totalCost) ||
+    expense.totalCost < 0 ||
+    !Number.isFinite(Date.parse(expense.date))
+  )
+    return false;
+  const split =
+    expense.splitEqually ?? shares.every((row) => row.amountOwed > 0);
+  return shares.every((row) => {
+    const expected = calculateExpenseAmounts(
+      expense.totalCost,
+      split,
+      row.userId === expense.paidBy,
+    );
+    return (
+      row.amountPaid === expected.amountPaid &&
+      row.amountOwed === expected.amountOwed
+    );
+  });
+}
+
+export function participantRows(
+  ctx: QueryCtx,
+  userId: Id<"users">,
+  otherUserId?: Id<"users">,
+) {
+  // Exact pair totals and the migration check must not truncate share rows.
+  // eslint-disable-next-line @convex-dev/no-collect-in-query
+  return ctx.db
+    .query("user_expenses")
+    .withIndex("by_participants", (q) =>
+      q.eq("userId", userId).eq("otherUserId", otherUserId),
+    )
+    .collect();
+}
+
+// Intersect pending ranges before fetching an expense. In steady state both
+// ranges are empty. Dashboards reuse the caller's range across connections.
 export async function pairPending(
   ctx: QueryCtx,
   userId: Id<"users">,
   otherUserId: Id<"users">,
+  mine = participantRows(ctx, userId),
 ) {
-  const pending = ctx.db
-    .query("user_expenses")
-    .withIndex("by_participants", (q) =>
-      q.eq("userId", userId).eq("otherUserId", undefined),
-    );
-  for await (const row of pending) {
-    const expense = await ctx.db.get("expenses", row.expenseId);
+  const [a, b] = await Promise.all([mine, participantRows(ctx, otherUserId)]);
+  if (!a.length && !b.length) return false;
+  const pendingA = new Set(a.map((row) => row.expenseId));
+  const pendingB = new Set(b.map((row) => row.expenseId));
+  for (const id of pendingA) {
+    if (!pendingB.has(id)) continue;
+    const expense = await ctx.db.get("expenses", id);
     if (!expense) continue;
-    const shares = await readShares(ctx, row.expenseId);
-    if (shares.some((s) => s.userId === otherUserId)) {
-      assertNotQuarantined(expense);
-      return true;
-    }
+    assertNotQuarantined(expense);
+    if (expense.indexState === "ready") throw new LedgerReviewRequired();
+    return true;
   }
+  // A partial import can leave only one side linked.
+  if (
+    (a.length &&
+      (await participantRows(ctx, otherUserId, userId)).some((row) =>
+        pendingA.has(row.expenseId),
+      )) ||
+    (b.length &&
+      (await participantRows(ctx, userId, otherUserId)).some((row) =>
+        pendingB.has(row.expenseId),
+      ))
+  )
+    throw new LedgerReviewRequired();
   return false;
 }
 
 function readShares(ctx: QueryCtx, id: Id<"expenses">) {
   return ctx.db
     .query("user_expenses")
-    .withIndex("by_expense", (q) => q.eq("expenseId", id))
-    .take(3);
+    .withIndex("by_expense", (q) => q.eq("expenseId", id));
 }
 
 export async function sharesFor(ctx: QueryCtx, id: Id<"expenses">) {
-  const shares = await readShares(ctx, id);
+  const shares = await readShares(ctx, id).take(3);
   if (shares.length !== 2 || shares[0].userId === shares[1].userId)
     throw new Error("Expected two distinct participants");
   return shares;
@@ -99,14 +156,11 @@ export const backfill = internalMutation({
     const invalid: Id<"expenses">[] = [];
     for (const expense of batch) {
       if (!expense) throw new Error("Missing expense");
-      const shares = await readShares(ctx, expense._id);
+      // Quarantine must remove every stale participant link, including the
+      // fourth and later rows of a malformed import.
+      const shares = await readShares(ctx, expense._id).collect();
       const [a, b] = shares;
-      if (
-        shares.length !== 2 ||
-        a.userId === b.userId ||
-        !Number.isFinite(Date.parse(expense.date)) ||
-        (expense.paidBy !== a.userId && expense.paidBy !== b.userId)
-      ) {
+      if (!validLedgerEntry(expense, shares)) {
         invalid.push(expense._id);
         if (!dryRun) {
           await ctx.db.patch("expenses", expense._id, {

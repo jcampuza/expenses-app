@@ -15,14 +15,14 @@ const input = z.strictObject({
   person: z.string().trim().min(1).max(160).optional(),
 });
 const rows = z.array(
-  z.strictObject({ name: z.string(), totalBalance: z.number() }),
+  z.strictObject({ name: z.string(), totalBalance: z.number().nullable() }),
 );
 const output = z.object({
   balances: z.array(
     z.object({
       name: z.string(),
-      amountUSD: z.number(),
-      direction: z.enum(["settled", "you_owe", "owed_to_you"]),
+      amountUSD: z.number().nullable(),
+      direction: z.enum(["settled", "you_owe", "owed_to_you", "unavailable"]),
     }),
   ),
 });
@@ -38,6 +38,8 @@ export function summarize(
   if (person !== undefined && selected.length !== 1) return null;
   return {
     balances: selected.map(({ name, totalBalance }) => {
+      if (totalBalance === null)
+        return { name, amountUSD: null, direction: "unavailable" as const };
       const amountUSD = Number(
         Math.abs(totalBalance).toLocaleString("en-US", {
           maximumFractionDigits: 2,
@@ -131,7 +133,7 @@ export async function handleMcp(request: Request) {
         {
           title: "ExpenseMate shared balances",
           description:
-            "Get your USD balance with one person by exact full name, or omit person for all connections. you_owe means you owe them; owed_to_you means they owe you.",
+            "Get your USD balance with one person by exact full name, or omit person for all connections. you_owe means you owe them; owed_to_you means they owe you. An unavailable balance requires review; never count it as zero.",
           inputSchema: input,
           outputSchema: output,
           annotations: {

@@ -7,14 +7,14 @@ ExpenseMate is a Vite single-page app built with Solid 2.0 and a Convex backend.
 ### Tech Stack
 
 - **Frontend**: Vite, Solid 2.0, `@solidjs/vite-plugin` (SPA start mode), `@solidjs/router` file routes, Tailwind CSS 4
-- **Auth**: WorkOS through a production server session endpoint at `/api/auth` and AuthKit JS (`@workos-inc/authkit-js`) for approved non-production deployments, wrapped in `src/lib/workos.ts` and `src/lib/server-session.ts`. `shared/workos.ts` selects the flow from the Convex deployment URL.
+- **Auth**: WorkOS through the server session endpoint at `/api/auth` for production and Vercel previews, and AuthKit JS (`@workos-inc/authkit-js`) with `devMode` for local or other approved non-production deployments. `src/lib/auth.tsx` selects the flow; `shared/workos.ts` maps each allowed Convex deployment URL to its WorkOS client ID and issuer.
 - **Backend**: Convex (functions, database, crons)
 - **Data fetching**: `ConvexClient` from `convex/browser` plus a thin Solid 2 adapter in `src/lib/convex.ts`
 - **Language/Tooling**: TypeScript, ESLint, Prettier, Bun
 
 ### Session and rendering boundaries
 
-`ConvexSessionProvider` owns one Convex client and component tree per WorkOS session ID. Token refreshes retain that tree. Logout or switching sessions closes the old client and disposes its snapshots and form state. Production and Vercel previews use sealed, rotating server session cookies. Preview uses the staging public client and a separate host-bound sealing key (see README). Local development uses AuthKit JS development mode with local storage and `/callback`. Query snapshot keys use Convex function names and serialized Convex values; a live `null` is authoritative.
+`ConvexSessionProvider` owns one Convex client and component tree per WorkOS session ID. Token refreshes retain that tree. Logout or switching sessions closes the old client and disposes its snapshots and form state. Production and Vercel previews use sealed, rotating server session cookies. Preview uses the staging public client with PKCE (no WorkOS API key) and a separate host-bound sealing key derived from `WORKOS_PREVIEW_COOKIE_PASSWORD` (see README). Local development uses AuthKit JS development mode with local storage and `/callback`. Query snapshot keys use Convex function names and serialized Convex values; a live `null` is authoritative.
 
 Expense lists key rows by expense ID. The browser subscribes to one Convex page and a separate full balance. Search input is debounced; changing the connection, payer or search resets the page. Edit forms own their draft values so server updates cannot reset unsaved input. Dialogs use native `showModal()` for focus containment and background inertness.
 
@@ -44,6 +44,7 @@ convex/                 # Convex backend: schema, functions, crons, auth
   expenses.ts           # Expense CRUD and conversion logic
   helpers.ts            # Common utility helpers (e.g., current user)
   invitations.ts        # Invitation create/accept/expire flows
+  expenseIndex.ts       # Expense search/index fields, backfill, public projections
   queries.ts            # Shared query helpers (connections, balances)
   connections.ts        # Connected users list and connection details
   schema.ts             # Database tables and indexes
@@ -62,16 +63,18 @@ src/
 Defined in `convex/schema.ts`:
 
 - **users**: `{ name, email?, tokenIdentifier }` index: `by_token_identifier`
-- **user_connections**: `{ inviterUserId, inviteeUserId, acceptedAt }` indexes: `by_inviter_and_invitee`, `by_inviter`, `by_invitee`
-- **invitations**: `{ token, inviterUserId, expirationTime, isUsed, createdAt }` index: `by_token`
-- **expenses**: `{ name, date, category?, totalCost, currency, paidBy, originalCurrency?, originalTotalCost?, exchangeRate?, conversionDate? }`
-- **user_expenses**: `{ userId, expenseId, amountPaid, amountOwed }` indexes: `by_user`, `by_expense`
-- **exchange_rates**: `{ currency, rate, date }` indexes: `by_currency_and_date`, `by_date`
+- **user_connections**: `{ inviterUserId, inviteeUserId, acceptedAt, ledgerVersion? }` indexes: `by_inviter_and_invitee`, `by_invitee`
+- **invitations**: `{ token, inviterUserId, expirationTime, isUsed, createdAt }` indexes: `by_token`, `by_inviter_user_id`
+- **expenses**: `{ name, date, category?, totalCost, currency, paidBy, splitEqually?, originalCurrency?, originalTotalCost?, exchangeRate?, conversionDate?, updatedAt? }` plus optional derived index fields `{ pairKey?, searchText?, dateMs?, indexState? }`, where `indexState` is `"ready"` or `"quarantined"`. Indexes: `by_index_state`, `by_pair_instant`, `by_pair_payer_instant`. Search index: `search_expenses` on `searchText` with filter fields `pairKey`, `paidBy`.
+- **user_expenses**: `{ userId, otherUserId?, expenseId, amountPaid, amountOwed }` indexes: `by_participants`, `by_expense`
+- **exchange_rates**: `{ currency, rate, date }` index: `by_currency_and_date`
 
 Notes:
 
 - USD is the canonical currency for balances. If an expense is created in a foreign currency, the app looks up the most recent rate and stores both the original values and the converted USD values.
-- Indexes are used to efficiently query by user, expense, or currency/date.
+- `pairKey` is the two participant user IDs sorted and joined with `:`. `dateMs` is `Date.parse(date)`. `searchText` joins the expense name and category. `indexState` is `undefined` while pending, `"ready"` after indexing, and `"quarantined"` when source data needs repair.
+- `user_expenses.otherUserId`, `expenses.pairKey`, `searchText`, `dateMs`, and `indexState` are optional during the rollout; new writes populate them in the same transaction. `publicExpense` and `publicShare` strip these internal fields from API responses. `user_expenses` rows with `otherUserId` unset mark a pair as pending for the legacy balance path.
+- Indexes support participant-scoped balances and pagination (`by_participants`, `by_pair_instant`, `by_pair_payer_instant`, `search_expenses`) and targeted currency/date lookups (`by_currency_and_date`).
 
 ## Backend Modules (Convex)
 
@@ -97,26 +100,39 @@ Notes:
   - Converts to USD via `usd = originalTotal / rate` (rate is foreign units per USD).
   - Inserts an `expenses` row and two `user_expenses` rows (payer and non-payer), calculating `amountPaid`/`amountOwed` depending on `splitEqually`.
 - `expenses.updateExpense`:
-  - Allows changing core fields and re-runs conversion if currency changes.
+  - Changing currency requires a new amount. An unchanged original amount and currency preserve the original conversion. Amount-only updates use the previous input currency. Writes preserve the explicit split choice even at zero.
   - Patches the `expenses` row and updates `user_expenses` amounts.
 - `expenses.getMyExpenses`: Convenience query for the current user’s expenses.
 - `expenses.getSharedExpenses`: Compatibility endpoint for existing clients during the search migration.
-- `expenses.getSharedSummary`: Returns the other participant and the full balance. Once migrated, this and the dashboard sum the caller's shares for just that pair via `by_participants`, independently of pagination. Cost remains linear in the pair's history.
+- `expenses.getSharedSummary`: Returns the other participant, full balance and `ledgerVersion`. Add, edit and delete increment the version so browsing restarts at page one when either participant changes the ledger. Summary and dashboard verify the pair's expenses and both share sets, sum the caller's shares and fall back to the legacy calculation during migration. Cost remains linear in the pair's history. The dashboard opts into nullable balances via `allowUnavailable`; a ledger needing review suppresses the net total without hiding healthy pairs. Old clients fail closed. MCP represents unavailable balances with a null amount and `unavailable` direction.
 - `expenses.searchSharedExpenses`: Validates membership, derives a sorted participant key, and verifies both shares on every returned expense. The app requests 25 rows; the API accepts 1–50. Only the current page is subscribed. Pass `continueCursor` back as `paginationOpts.cursor` until `isDone`. Cursors are specific to the query; concurrent edits can change page boundaries.
 - Browsing sorts by timestamp, then creation time (both newest first), with a separate payer index. Search uses Convex relevance order across names and categories with the same participant and payer constraints. The final word matches prefixes. Convex can match any term and does not provide Fuse-style typo tolerance. Search input is capped at 100 characters and uses the first 16 terms, up to 32 characters each. The text index has a 1,024-result scan limit; use ordinary date pagination for complete exports.
 
 ### Expense index rollout
 
-Deploy the backend before switching the frontend. Existing clients can keep using the old query while the optional fields are populated. New inserts, edits and the internal backfill use `indexFields` inside their write transactions. Imports that bypass mutations must also populate these fields or run the backfill.
+The rollout is additive and backwards compatible: keep `expenses.getSharedExpenses`, the optional fields, and the legacy balance path until the migration and all clients are complete. New inserts, edits, and the internal backfill write the derived fields atomically; imports that bypass mutations must populate them or run the backfill. Pending pairs show an indexing message and use the legacy calculation.
 
-```sh
-bunx convex run --deployment <target> expenseIndex:backfill '{"dryRun":true}'
-bunx convex run --deployment <target> expenseIndex:backfill '{"dryRun":false}'
-```
+Production runbook:
 
-The dry run validates the next 50 expenses missing `indexState`. Repeat the write until `more` is false, recording `invalid` IDs from each batch. Each write atomically indexes both shares and the expense. Pending pairs show an indexing message and use the legacy balance calculation. Invalid dates, shares or payers quarantine the expense so other rows can progress. Repair the source data and run the mutation with `{"dryRun":false,"retryId":"<expense ID>"}` for each affected expense. Use the same targeted rebuild after importing records with stale derived fields.
-
-Before publishing the frontend, verify a dry run returns `count: 0`, the `by_index_state` range for `quarantined` is empty, and counts and balances match the compatibility endpoint. Production requires this explicit migration before the normal Vercel cutover; preview deploys do not update Convex automatically.
+1. **Pin and check the commit.** From a clean checkout of the exact commit SHA (`bun install --frozen-lockfile`), run `bun run check`, `bun run test`, and `bunx playwright test`. Keep other production releases paused during this rollout.
+2. **Verify the target and back up first.** With a Production-scoped `CONVEX_DEPLOY_KEY`, run `bunx convex deploy --dry-run` and verify the printed target is `https://dutiful-elk-562.convex.cloud`. Stop on any mismatch. In a separate authenticated CLI session without a deploy key run `bunx convex export --deployment dutiful-elk-562 --path <private-path.zip>` (add `--include-file-storage` if needed). Verify the archive and keep it private. Capture baseline expense and share counts and both participants' balances. Record the current Vercel production deployment for rollback.
+3. **Deploy the backend only** with the verified production key:
+   ```sh
+   bunx convex deploy --message "expense index backend <sha>"
+   ```
+   Do not pass `--cmd`: this pushes only Convex functions, indexes, and schema. Do not use a Vercel production deployment for this step because it also publishes the frontend.
+   Use the separate authenticated CLI session without a deploy key for the remaining commands.
+4. **Dry run.** The dry run checks the next 50 expenses missing `indexState` and writes nothing; it returns `{ count, more, invalid }`:
+   ```sh
+   bunx convex run --deployment dutiful-elk-562 expenseIndex:backfill '{"dryRun":true}'
+   ```
+5. **Backfill.** Repeat until `more` is false, recording `invalid` IDs from each batch:
+   ```sh
+   bunx convex run --deployment dutiful-elk-562 expenseIndex:backfill '{"dryRun":false}'
+   ```
+   Each batch atomically sets `otherUserId` on both shares and `pairKey`, `searchText`, `dateMs`, and `indexState: "ready"` on the expense. Invalid dates, shares, or payers are quarantined so other rows progress; repair the source data and retry each ID with `{"dryRun":false,"retryId":"<expense ID>"}`. The same targeted rebuild repairs stale derived fields after an import.
+6. **Verify before merge.** Confirm the final dry run returns `count: 0`, `more: false`, and `invalid: []`; the `by_index_state` range for `quarantined` is empty; counts and balances match `expenses.getSharedExpenses`. Only then merge the frontend cutover. The normal Vercel production build re-runs the production Convex deploy and publishes the frontend; preview deployments do not update Convex automatically and use the staging backend.
+7. **Rollback and abort recovery.** Vercel Instant Rollback restores only the previous frontend deployment; it does not revert Convex functions, schema, or data. Keep the backend forward-compatible: retain the old query, optional fields, and legacy fallback, and fix forward rather than removing fields or restoring backups. If aborted before merge, the old frontend keeps working against the new backend; leave the backend deployed and resume the idempotent backfill later (repair quarantined rows before cutover). If an interrupted deploy or backfill stopped mid-batch, rerun the same pinned-commit deploy, then dry run/write; completed rows are skipped. If a restore is unavoidable, take a fresh backup first, restore data, then redeploy compatible backend code and env vars and rerun verification/backfill.
 
 ### Exchange Rates
 
@@ -158,9 +174,10 @@ Defined in `convex/crons.ts`:
 
 ## Authentication & Authorization
 
-- `shared/workos.ts` selects authentication by Convex deployment URL. The exact `productionUrl` uses server sessions through `/api/auth` with sealed cookies; approved non-production deployments use AuthKit JS with `devMode: true` and `/callback`.
+- `src/lib/auth.tsx` uses server sessions through `/api/auth` for the exact production Convex URL and for Vercel previews (`import.meta.env.VERCEL_PREVIEW`). Local or other approved non-production deployments use AuthKit JS with `devMode: true` and `/callback`. `shared/workos.ts` maps allowed Convex deployment URLs to their WorkOS client ID and issuer.
+- Production `/api/auth` requires `WORKOS_APP_ORIGIN`, `WORKOS_CLIENT_ID`, `WORKOS_API_KEY`, and `WORKOS_COOKIE_PASSWORD` (at least 32 characters) and seals host-only session cookies. Preview `/api/auth` uses the staging public client with PKCE, no API key, and a per-origin sealing key derived from `WORKOS_PREVIEW_COOKIE_PASSWORD`; it accepts only the current `VERCEL_URL` or `VERCEL_BRANCH_URL` on an `expenses-*-jcampuzas-projects.vercel.app` host. Setting `WORKOS_API_KEY` in Preview disables the endpoint.
 - The WorkOS JWT template signs `email`, `name`, `given_name`, and `family_name`. Convex combines available name parts when Google omits `user.name`; account lookup uses the authenticated token identifier.
-- Server-side Convex functions check `ctx.auth.getUserIdentity()`; helper `getMeDocument` fetches the corresponding `users` row and throws on missing identity. `convex/auth.config.ts` validates the WorkOS issuer and JWKS for the selected deployment.
+- Server-side Convex functions check `ctx.auth.getUserIdentity()`; helper `getMeDocument` fetches the corresponding `users` row and throws on missing identity. `convex/auth.config.ts` validates the WorkOS issuer and JWKS selected from the deployment URL.
 - Invitations and expense mutations validate that the current user belongs to the referenced connection.
 
 ## Environment & Configuration
@@ -172,14 +189,15 @@ Set these environment variables (local and deployment):
 - `WORKOS_CLIENT_ID` – WorkOS client ID (server only in production).
 - `WORKOS_API_KEY` – WorkOS API key (server only).
 - `WORKOS_COOKIE_PASSWORD` – sealed-session cookie password, at least 32 random bytes (server only).
+- `WORKOS_PREVIEW_COOKIE_PASSWORD` – Vercel Preview sealing secret, at least 32 random bytes, independent of production (server only).
 - `FX_RATES_API_KEY` – API key for exchange rate provider.
 
-Vercel Production requires all four `WORKOS_*` settings. Preview deployments use the isolated `https://blessed-cuttlefish-661.convex.cloud` staging backend and do not run Convex auto-deploy. Never use staging credentials in production or point production at the staging backend.
+Vercel Production requires `WORKOS_APP_ORIGIN`, `WORKOS_CLIENT_ID`, `WORKOS_API_KEY`, and `WORKOS_COOKIE_PASSWORD`. Preview deployments set only `WORKOS_PREVIEW_COOKIE_PASSWORD` (plus Vercel system URL variables), must not have `WORKOS_API_KEY` or production `WORKOS_*` values, use the isolated `https://blessed-cuttlefish-661.convex.cloud` staging backend, and do not run Convex auto-deploy. Never use staging credentials in production or point production at the staging backend.
 
 Build/Deploy:
 
 - Frontend builds run through `vite.config.ts` (`solid({ start: true })`).
-- The static build output in `dist/client` is hosted on Vercel, with `/api/auth` on the same origin for production sessions.
+- The static build output in `dist/client` is hosted on Vercel, with `/api/auth` on the same origin for production and preview server sessions.
 
 ## Scripts & Local Development
 
@@ -194,7 +212,7 @@ Build/Deploy:
 
 ## Performance and Data Integrity Notes
 
-- All read paths that filter by user, expense, or currency use Convex indexes where appropriate (`by_user`, `by_expense`, `by_currency_and_date`).
+- Read paths use Convex indexes for participant pairs, expenses, search, and currency/date lookups (`by_participants`, `by_pair_instant`, `by_pair_payer_instant`, `search_expenses`, `by_expense`, `by_currency_and_date`).
 - For currency conversion, the canonical balance accounting is in USD; original currency data is preserved on the expense for display/auditing.
 
 ## Extending the System

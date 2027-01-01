@@ -1,6 +1,10 @@
 import { QueryCtx } from "./_generated/server";
 import { Doc, Id } from "./_generated/dataModel";
 import {
+  participantRows,
+  validLedgerEntry,
+  participantKey,
+  LedgerReviewRequired,
   assertNotQuarantined,
   pairPending,
   publicExpense,
@@ -26,7 +30,9 @@ export async function assertUsersConnection(
     connection.inviterUserId !== userId &&
     connection.inviteeUserId !== userId
   ) {
-    throw new Error("Unauthorized to view activity for this connection");
+    throw new Error(
+      "Unauthorized: you are not a participant in this connection",
+    );
   }
 
   return connection;
@@ -95,8 +101,9 @@ export async function pairBalance(
   ctx: QueryCtx,
   userId: Id<"users">,
   otherUserId: Id<"users">,
+  pending?: ReturnType<typeof participantRows>,
 ) {
-  if (await pairPending(ctx, userId, otherUserId)) {
+  if (await pairPending(ctx, userId, otherUserId, pending)) {
     // Keep already-deployed clients accurate during the one-time migration.
     return (
       await getUsersSharedExpenses(ctx, {
@@ -105,15 +112,36 @@ export async function pairBalance(
       })
     ).totalBalance;
   }
-  // One share per expense in this pair. Never truncate financial totals.
-  // eslint-disable-next-line @convex-dev/no-collect-in-query
-  const rows = await ctx.db
-    .query("user_expenses")
-    .withIndex("by_participants", (q) =>
-      q.eq("userId", userId).eq("otherUserId", otherUserId),
+  // Cross-check both indexed share sets against canonical expenses in three
+  // bounded index ranges, without one db.get per expense.
+  const key = participantKey(userId, otherUserId);
+  const [mine, theirs, expenses] = await Promise.all([
+    participantRows(ctx, userId, otherUserId),
+    participantRows(ctx, otherUserId, userId),
+    // eslint-disable-next-line @convex-dev/no-collect-in-query
+    ctx.db
+      .query("expenses")
+      .withIndex("by_pair_instant", (q) => q.eq("pairKey", key))
+      .collect(),
+  ]);
+  if (mine.length !== expenses.length || theirs.length !== expenses.length)
+    throw new LedgerReviewRequired();
+  const a = new Map(mine.map((row) => [row.expenseId, row]));
+  const b = new Map(theirs.map((row) => [row.expenseId, row]));
+  for (const expense of expenses) {
+    const left = a.get(expense._id),
+      right = b.get(expense._id);
+    if (
+      !left ||
+      !right ||
+      expense.indexState !== "ready" ||
+      expense.dateMs !== Date.parse(expense.date) ||
+      expense.searchText === undefined ||
+      !validLedgerEntry(expense, [left, right])
     )
-    .collect();
-  return sumBalances(rows.map((row) => row.amountPaid - row.amountOwed));
+      throw new LedgerReviewRequired();
+  }
+  return sumBalances(mine.map((row) => row.amountPaid - row.amountOwed));
 }
 
 export async function findConnectionBetweenUsers(
@@ -178,6 +206,8 @@ export async function getUsersSharedExpenses(
     const userBExpense = userBExpenseMap.get(expense._id);
 
     if (!userAExpense || !userBExpense) continue;
+    if (!validLedgerEntry(expense, [userAExpense, userBExpense]))
+      throw new LedgerReviewRequired();
 
     // Calculate net balance for each user (what they paid minus what they owe)
     const userABalance = userAExpense.amountPaid - userAExpense.amountOwed;

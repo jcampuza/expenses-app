@@ -8,7 +8,12 @@ export const balances = internalQuery({
   args: { subject: v.string() },
   returns: v.union(
     v.null(),
-    v.array(v.object({ name: v.string(), totalBalance: v.number() })),
+    v.array(
+      v.object({
+        name: v.string(),
+        totalBalance: v.union(v.number(), v.null()),
+      }),
+    ),
   ),
   handler: async (ctx, { subject }) => {
     const issuer = workosIssuer(workosClientId(env.CONVEX_CLOUD_URL));

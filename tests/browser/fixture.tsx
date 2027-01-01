@@ -29,6 +29,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import "@/styles/globals.css";
 import { expensePageSize as PAGE_SIZE } from "../../shared/expenseSearch";
+import { calculateExpenseAmounts } from "../../shared/expenseAmounts";
 
 const params = new URLSearchParams(window.location.search);
 const me = params.get("user") === "other" ? "other" : "me";
@@ -36,6 +37,8 @@ const other = me === "me" ? "other" : "me";
 const otherName = me === "me" ? "Other" : "Me";
 const BALANCE = 5;
 const totalBalance = me === "me" ? BALANCE : -BALANCE;
+let summaryTotalBalance = totalBalance;
+let ledgerVersion = 0;
 
 function makeItem(
   _id: string,
@@ -45,6 +48,8 @@ function makeItem(
     category?: string;
     originalCurrency?: string;
     originalTotalCost?: number;
+    updatedAt?: string;
+    splitEqually?: boolean;
   } = {},
 ) {
   return {
@@ -89,8 +94,15 @@ let sharedItems: SharedExpenseItem[] = pagedCount
     })
   : defaultItems;
 
+let nextExpenseId =
+  sharedItems.reduce((max, item) => {
+    const match = /^expense-(\d+)$/.exec(item.expense._id);
+    return match ? Math.max(max, Number(match[1])) : max;
+  }, 0) + 1;
 let currenciesPending = params.has("pendingCurrencies");
 let searchHold = false;
+let indexing = params.has("indexing");
+let searchError = params.has("searchError");
 const supportedCurrencies = [
   { currency: "USD", rate: 1, date: "2026-09-01" },
   { currency: "MXN", rate: 15, date: "2026-09-01" },
@@ -104,7 +116,39 @@ function clone<T>(value: T): T {
 function sharedSummary() {
   const user: { _id?: string; name: string } = { _id: other, name: otherName };
   if (params.has("legacyUser")) delete user._id;
-  return { user, totalBalance };
+  return { user, totalBalance: summaryTotalBalance, ledgerVersion };
+}
+
+function currencyRate(currency: string) {
+  const supported = supportedCurrencies.find(
+    (entry) => entry.currency === currency,
+  );
+  if (!supported)
+    throw new Error(`Exchange rate not available for ${currency}`);
+  return supported;
+}
+
+function makeSyntheticItem(
+  expense: SharedExpenseItem["expense"],
+  splitEqually: boolean,
+): SharedExpenseItem {
+  const paidByMe = expense.paidBy === me;
+  const mine = calculateExpenseAmounts(
+    expense.totalCost,
+    splitEqually,
+    paidByMe,
+  );
+  const theirs = calculateExpenseAmounts(
+    expense.totalCost,
+    splitEqually,
+    !paidByMe,
+  );
+  return {
+    expense: { ...expense, splitEqually },
+    userAExpense: { userId: me, ...mine },
+    userBExpense: { userId: other, ...theirs },
+    balance: mine.amountPaid - mine.amountOwed,
+  };
 }
 
 type SearchArgs = {
@@ -114,6 +158,8 @@ type SearchArgs = {
 };
 
 function searchSharedExpenses(args: SearchArgs) {
+  if (indexing)
+    return { page: [], isDone: true, continueCursor: "", indexing: true };
   const search = (args.search ?? "").trim().toLowerCase();
   const payer = args.payer ?? "all";
   const items = sharedItems.filter((item) => {
@@ -132,6 +178,7 @@ function searchSharedExpenses(args: SearchArgs) {
     page,
     isDone: offset + page.length >= items.length,
     continueCursor: String(offset + page.length),
+    indexing: false,
   };
 }
 
@@ -156,15 +203,64 @@ const listeners = new Set<{
   name: string;
   args: unknown;
   callback: (value: unknown) => void;
+  onError?: (error: Error) => void;
 }>();
 const client = {
   async mutation(mutation: FunctionReference<"mutation">, args: unknown) {
     const name = getFunctionName(mutation);
     setLastMutation({ name, args });
+    if (name.startsWith("expenses:")) ledgerVersion++;
+    if (name === "expenses:addExpense" || name === "expenses:updateExpense") {
+      const input = args as {
+        id?: string;
+        name: string;
+        date?: string;
+        totalCost: number;
+        currency: string;
+        category?: string;
+        paidBy: string;
+        splitEqually: boolean;
+      };
+      const prior = sharedItems.find((item) => item.expense._id === input.id);
+      if (input.id && !prior) throw new Error("Missing fixture expense");
+      let finalTotalCost = input.totalCost;
+      let original: { originalCurrency?: string; originalTotalCost?: number } =
+        {};
+      if (input.currency !== "USD") {
+        const rate = currencyRate(input.currency);
+        finalTotalCost = input.totalCost / rate.rate;
+        original = {
+          originalCurrency: input.currency,
+          originalTotalCost: input.totalCost,
+        };
+      }
+      const expense: SharedExpenseItem["expense"] = {
+        _id: input.id ?? `expense-${nextExpenseId++}`,
+        name: input.name,
+        totalCost: finalTotalCost,
+        currency: "USD",
+        date: input.date ?? prior?.expense.date ?? "2026-09-01",
+        paidBy: input.paidBy,
+        category: input.category ?? "Food",
+        ...original,
+      };
+      const item = makeSyntheticItem(expense, input.splitEqually);
+      sharedItems = prior
+        ? sharedItems.map((row) => (row === prior ? item : row))
+        : [item, ...sharedItems];
+      summaryTotalBalance += item.balance - (prior?.balance ?? 0);
+      notify();
+      return prior ? { expense: clone(item.expense) } : clone(item.expense);
+    }
     if (name === "expenses:deleteExpense") {
       const { id } = args as { id?: string };
-      sharedItems = sharedItems.filter((item) => item.expense._id !== id);
-      notify();
+      const existing = sharedItems.find((item) => item.expense._id === id);
+      if (existing) {
+        summaryTotalBalance -= existing.balance;
+        sharedItems = sharedItems.filter((item) => item.expense._id !== id);
+        notify();
+      }
+      return { success: true };
     }
     return null;
   },
@@ -172,18 +268,24 @@ const client = {
     query: FunctionReference<"query">,
     args: unknown,
     callback: (value: unknown) => void,
+    onError?: (error: Error) => void,
   ) {
     const name = getFunctionName(query);
     const storedArgs = clone(args ?? {});
     if (name === "expenses:searchSharedExpenses") {
       fixtureWindow.__fixtureSearchArgs = storedArgs;
     }
-    const listener = { name, args: storedArgs, callback };
+    const listener = { name, args: storedArgs, callback, onError };
     listeners.add(listener);
-    const held = () => searchHold && name === "expenses:searchSharedExpenses";
+    if (name === "expenses:searchSharedExpenses" && searchError) {
+      onError?.(new Error("Simulated search query failure"));
+    }
+    const unavailable = () =>
+      listener.name === "expenses:searchSharedExpenses" &&
+      (searchHold || searchError);
     return {
       getCurrentValue: () =>
-        held() ? undefined : queryValue(name, storedArgs),
+        unavailable() ? undefined : queryValue(name, storedArgs),
       unsubscribe: () => listeners.delete(listener),
     };
   },
@@ -193,6 +295,10 @@ function notify(name?: string) {
   for (const listener of listeners) {
     if (name && listener.name !== name) continue;
     if (searchHold && listener.name === "expenses:searchSharedExpenses") {
+      continue;
+    }
+    if (searchError && listener.name === "expenses:searchSharedExpenses") {
+      listener.onError?.(new Error("Simulated search query failure"));
       continue;
     }
     const value = queryValue(listener.name, listener.args);
@@ -205,12 +311,21 @@ window.addEventListener("fixture:resolve-currencies", () => {
   notify("exchangeRates:getSupportedCurrencies");
 });
 
+window.addEventListener("fixture:remote-insert", () => {
+  sharedItems.unshift(makeItem("remote", "Remote purchase", me));
+  ledgerVersion++;
+  summaryTotalBalance += BALANCE;
+  notify();
+});
+
 window.addEventListener("fixture:hold-search", () => {
   searchHold = true;
 });
 
 window.addEventListener("fixture:resolve-search", () => {
   searchHold = false;
+  indexing = false;
+  searchError = false;
   notify("expenses:searchSharedExpenses");
 });
 

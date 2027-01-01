@@ -43,6 +43,8 @@ export const getExpensesByUserId = async (
   userId: Id<"users">,
 ) => {
   const userExpenses = await getUserExpenseRows(ctx, userId);
+  // Preserve the legacy by_user creation order across counterparties.
+  userExpenses.sort((a, b) => a._creationTime - b._creationTime);
 
   const expenses = await Promise.all(
     userExpenses.map(async (ue) => {

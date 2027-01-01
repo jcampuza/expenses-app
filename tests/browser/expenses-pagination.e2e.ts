@@ -108,7 +108,121 @@ test("pending filter query disables Next until results land", async ({
   await expect(button(page, /Next/i)).toBeDisabled();
 });
 
-test("an emptied later page can return to the first page", async ({ page }) => {
+test("pending They paid filter re-enables Next after results land", async ({
+  page,
+}) => {
+  await page.goto(`/tests/browser/index.html?paged=${PAGE_SIZE * 3}`);
+  await expect(card(page, 1)).toBeVisible();
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("fixture:hold-search")),
+  );
+  await button(page, /^They paid$/i).click();
+  await expectSearch(page, { ...FIRST_PAGE, payer: "theirs" });
+  await expect(button(page, /Next/i)).toBeDisabled();
+  await expect(card(page, 1)).toBeVisible();
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("fixture:resolve-search")),
+  );
+  await expect(card(page, 2)).toBeVisible();
+  await expect(card(page, 1)).toHaveCount(0);
+  await expect(button(page, /Next/i)).toBeEnabled();
+});
+
+test("stale cards are blocked while the filter is pending", async ({
+  page,
+}) => {
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("fixture:hold-search")),
+  );
+  await page.clock.install();
+  const stale = card(page, 1);
+  await page.getByLabel("Search expenses").fill("Expense 02");
+  await expect(stale).toBeVisible();
+  await stale.click({ force: true });
+  await expect(page.getByRole("dialog", { name: "Edit Expense" })).toHaveCount(
+    0,
+  );
+  await page.clock.fastForward(350);
+  await page.clock.resume();
+  await expectSearch(page, { ...FIRST_PAGE, search: "Expense 02" });
+  await expect(stale).toBeVisible();
+  await stale.click({ force: true });
+  await expect(page.getByRole("dialog", { name: "Edit Expense" })).toHaveCount(
+    0,
+  );
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("fixture:resolve-search")),
+  );
+  await expect(card(page, 2)).toBeVisible();
+  await expect(stale).toHaveCount(0);
+  await card(page, 2).click();
+  await expect(
+    page.getByRole("dialog", { name: "Edit Expense" }),
+  ).toBeVisible();
+});
+
+test("editing inside the active payer filter removes the row and updates the balance", async ({
+  page,
+}) => {
+  await page.goto("/tests/browser/index.html");
+  await button(page, /^You paid$/i).click();
+  const coffee = page.getByRole("button", { name: /Coffee/ });
+  await expect(coffee).toBeVisible();
+  await expect(balance(page)).toBeVisible();
+  await coffee.click();
+  const dialog = page.getByRole("dialog", { name: "Edit Expense" });
+  await dialog.getByLabel("Who Paid?").selectOption({ label: "Them" });
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(coffee).toHaveCount(0);
+  await expect(
+    page.getByRole("status").filter({ hasText: /No expenses/i }),
+  ).toBeVisible();
+  await expect(page.getByText(/You owe \$5\.00/)).toBeVisible();
+  await expectSearch(page, { ...FIRST_PAGE, payer: "mine" });
+});
+
+test("indexing shows progress and disables paging", async ({ page }) => {
+  await page.goto("/tests/browser/index.html?paged&indexing=1");
+  await expect(
+    page.getByRole("status").filter({ hasText: /Indexing expenses/i }),
+  ).toBeVisible();
+  await expect(card(page, 1)).toHaveCount(0);
+  await expect(button(page, /Next/i)).toBeDisabled();
+  await expect(button(page, /Previous/i)).toBeDisabled();
+});
+
+test("search errors can retry from the first page", async ({ page }) => {
+  await page.goto("/tests/browser/index.html?paged&searchError=1");
+  await expect(page.getByRole("alert")).toContainText(
+    /Couldn't load expenses/i,
+  );
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("fixture:resolve-search")),
+  );
+  await button(page, /Retry from first page/i).click();
+  await expect(card(page, 1)).toBeVisible();
+  await expect(button(page, /Next/i)).toBeEnabled();
+  await expectSearch(page, FIRST_PAGE);
+});
+
+test("another participant changing the ledger invalidates old page boundaries", async ({
+  page,
+}) => {
+  await button(page, /Next/i).click();
+  await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("fixture:remote-insert")),
+  );
+  await expect(button(page, /Remote purchase/i)).toBeVisible();
+  await expectSearch(page, FIRST_PAGE);
+  await button(page, /Next/i).click();
+  await expect(card(page, PAGE_SIZE)).toBeVisible();
+});
+
+test("deleting on a later page restarts pagination and restores focus", async ({
+  page,
+}) => {
   await page.goto(`/tests/browser/index.html?paged=${PAGE_SIZE + 1}`);
   await expect(card(page, 1)).toBeVisible();
   await button(page, /Next/i).click();
@@ -121,14 +235,10 @@ test("an emptied later page can return to the first page", async ({ page }) => {
   const dialog = page.getByRole("dialog", { name: "Edit Expense" });
   await dialog.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(dialog).not.toBeVisible();
-  await expect(
-    page.getByRole("status").filter({ hasText: /This page is empty/i }),
-  ).toBeVisible();
   await expect(card(page, PAGE_SIZE + 1)).toHaveCount(0);
-  await expect(button(page, /Next/i)).toBeDisabled();
-  await expect(button(page, /Previous/i)).toBeEnabled();
-  await button(page, /Return to first page/i).click();
   await expect(card(page, 1)).toBeVisible();
+  await expect(page.getByLabel("Search expenses")).toBeFocused();
+  await expect(button(page, /Previous/i)).toBeDisabled();
   await expect(card(page, PAGE_SIZE)).toBeVisible();
   await expectSearch(page, FIRST_PAGE);
   await expect(button(page, /Next/i)).toBeDisabled();
