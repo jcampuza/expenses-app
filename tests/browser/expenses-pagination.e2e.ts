@@ -31,6 +31,12 @@ const nextFrames = (page: Page) =>
   );
 const scrollPageIntoView = (page: Page, n: number) =>
   card(page, n).scrollIntoViewIfNeeded();
+const pauseForDebounce = async (page: Page) => {
+  // Installing the clock alone still lets time advance during assertions.
+  const time = new Date("2027-01-01T12:00:00Z");
+  await page.clock.install({ time });
+  await page.clock.pauseAt(new Date(time.getTime() + 60_000));
+};
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/tests/browser/index.html?paged");
@@ -212,7 +218,7 @@ test("pending search disables Load more until the debounce applies", async ({
   await expect(loadMore(page)).toBeEnabled();
   await expect(status(page)).toHaveText(`${PAGE_SIZE * 2} expenses loaded`);
   await scrollPageIntoView(page, 1);
-  await page.clock.install();
+  await pauseForDebounce(page);
   const search = page.getByLabel("Search expenses");
   await search.fill("Expense");
   await expect(loadMore(page)).toBeDisabled();
@@ -280,7 +286,7 @@ test("stale cards are blocked while the filter is pending", async ({
   await page.evaluate(() =>
     window.dispatchEvent(new Event("fixture:hold-search")),
   );
-  await page.clock.install();
+  await pauseForDebounce(page);
   const stale = card(page, 1);
   await page.getByLabel("Search expenses").fill("Expense 02");
   await expect(stale).toBeVisible();
