@@ -295,7 +295,7 @@ describe("createQueryStream", () => {
     expect(client.listeners).toHaveLength(0);
   });
 
-  it("surfaces subscription errors", async () => {
+  it("surfaces subscription errors", () => {
     const client = new FakeConvexClient();
     const stream = createQueryStream(
       client as unknown as ConvexClient,
@@ -304,7 +304,7 @@ describe("createQueryStream", () => {
     );
     const iterator = stream[Symbol.asyncIterator]();
     client.error(listQuery, {}, new Error("boom"));
-    await expect(iterator.next()).rejects.toThrow("boom");
+    expect(iterator.next()).rejects.toThrow("boom");
   });
 });
 

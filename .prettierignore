@@ -1,1 +1,3 @@
 src/routeTree.gen.ts
+.agents/skills/
+.claude/skills/

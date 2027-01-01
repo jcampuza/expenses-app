@@ -27,7 +27,7 @@
     "vite.config.ts",
     "postcss.config.*",
     "tailwind.config.*",
-    "eslint.config.mjs",
+    "oxlint.config.ts",
     "tests",
     "playwright.config.ts"
   ],

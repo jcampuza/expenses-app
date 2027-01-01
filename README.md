@@ -4,7 +4,8 @@ ExpenseMate is a Vite + Solid 2.0 single-page app that uses Clerk for authentica
 
 ## Requirements
 
-- Bun
+- Bun (CI uses 1.4.5)
+- Node.js 24 for Oxlint and Vite
 - A Clerk application
 - A Convex deployment
 - A Vercel account for hosting
@@ -83,6 +84,14 @@ Run only Convex:
 ```bash
 bun run dev:convex
 ```
+
+## Tooling
+
+`bun run typecheck` uses the TypeScript 7 native compiler. The `typescript` alias provides the TypeScript 6 API for plugins.
+
+`bun run lint` runs type-aware Oxlint checks and loads the Solid and Convex ESLint plugins. ESLint remains a peer dependency. JavaScript plugins in Oxlint don't receive type information, which limits some [Convex lint rules](https://docs.convex.dev/linting/oxlint).
+
+The `ws` override covers versions pinned by Convex and viem. The TypeScript parser and Solid lint plugin need newer `minimatch` and `parse5` versions respectively. Revisit the overrides when upgrading those packages and verify with `bun audit`.
 
 ## Production Build
 

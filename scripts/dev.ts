@@ -87,4 +87,4 @@ async function run() {
   await Promise.all(tasks);
 }
 
-run();
+await run();
