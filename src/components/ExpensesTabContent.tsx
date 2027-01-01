@@ -24,7 +24,7 @@ import { CATEGORY } from "@/lib/categories";
 import { cn, parseExpenseDate } from "@/lib/utils";
 import { Id } from "@convex/_generated/dataModel";
 import { api } from "@convex/_generated/api";
-import { createMutation, createQuery } from "@/lib/convex";
+import { createMutation, createQuery, useConvex } from "@/lib/convex";
 import { useCurrentUser } from "@/lib/current-user";
 import { createPendingFn } from "@/lib/pending";
 import { useToast } from "@/hooks/use-toast";
@@ -59,14 +59,6 @@ type SharedExpenseSearchResult = FunctionReturnType<
   typeof api.expenses.searchSharedExpenses
 >;
 type SharedExpenseItem = SharedExpenseSearchResult["page"][number];
-type ExpensePageCursors = Array<string | null>;
-
-const FIRST_PAGE_CURSORS: ExpensePageCursors = [null];
-
-type PaginationState = {
-  key: string;
-  cursors: ExpensePageCursors;
-};
 
 function PayerFilterButton(props: {
   option: (typeof PAYER_FILTER_OPTIONS)[number];
@@ -106,42 +98,160 @@ function expenseDetails(item: SharedExpenseItem) {
   };
 }
 
-function PaginationControls(props: {
-  pageNumber: number;
-  canPrevious: boolean;
-  canNext: boolean;
-  onPrevious: () => void;
-  onNext: () => void;
-}) {
+function ScrollTrigger(props: { load: () => void }) {
+  let marker!: HTMLDivElement;
+  onSettled(() => {
+    if (typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (marker.isConnected && entries.some((entry) => entry.isIntersecting))
+          props.load();
+      },
+      {
+        rootMargin: `0px 0px ${Math.min(600, Math.round(window.innerHeight / 2))}px 0px`,
+      },
+    );
+    observer.observe(marker);
+    return () => observer.disconnect();
+  });
   return (
-    <nav
-      aria-label="Expense pagination"
-      class="mt-4 flex items-center justify-between gap-3 pb-20 md:pb-0"
-    >
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        class="h-11 sm:h-8"
-        disabled={!props.canPrevious}
-        onClick={() => props.onPrevious()}
+    <div
+      aria-hidden="true"
+      class="h-px"
+      ref={(el) => {
+        marker = el;
+      }}
+    />
+  );
+}
+
+type ExpenseFilters = {
+  connectionId: Id<"user_connections">;
+  search: string;
+  payer: PayerFilter;
+};
+
+function ExpenseFeed(props: {
+  filters: ExpenseFilters;
+  first: SharedExpenseSearchResult;
+  busy: boolean;
+  edit: (item: SharedExpenseItem) => void;
+}) {
+  const client = useConvex();
+  const [extra, setExtra] = createSignal<SharedExpenseSearchResult[]>([]);
+  const [request, setRequest] = createSignal<string | null>(null);
+  const [failed, setFailed] = createSignal(false);
+  const last = () => extra().at(-1) ?? props.first;
+  const items = createMemo(() => [
+    ...props.first.page,
+    ...extra().flatMap((page) => page.page),
+  ]);
+  const more = () => !last().isDone && !props.first.indexing;
+  const status = () => {
+    if (props.busy) return "Loading expenses...";
+    if (props.first.indexing)
+      return "Indexing expenses. Results will appear automatically.";
+    if (request()) return "Loading more expenses...";
+    if (failed()) return "Couldn't load more expenses.";
+    const count = items().length;
+    if (more()) return `${count} expenses loaded`;
+    if (!count) return "No expenses match this view.";
+    return `${count} ${count === 1 ? "expense" : "expenses"} · End of list`;
+  };
+  const load = () => {
+    if (props.busy || request() || !more()) return;
+    setFailed(false);
+    setRequest(last().continueCursor);
+  };
+
+  // Only the first page stays live. Each later request unsubscribes on
+  // completion or when the filter/revision owning this feed is disposed.
+  createEffect(
+    () => request(),
+    (cursor) => {
+      if (!cursor) return;
+      const filters = untrack(() => props.filters);
+      const version = untrack(() => props.first.ledgerVersion);
+      let active = true;
+      const fail = () => {
+        if (!active) return;
+        active = false;
+        setFailed(true);
+        setRequest(null);
+      };
+      const append = (page: SharedExpenseSearchResult) => {
+        if (!active) return;
+        if (
+          page.ledgerVersion !== version ||
+          page.indexing ||
+          (!page.isDone &&
+            (!page.continueCursor || page.continueCursor === cursor))
+        ) {
+          fail();
+          return;
+        }
+        active = false;
+        setExtra((pages) => [...pages, page]);
+        setRequest(null);
+      };
+      const subscription = client.onUpdate(
+        api.expenses.searchSharedExpenses,
+        {
+          ...filters,
+          paginationOpts: { numItems: expensePageSize, cursor },
+        },
+        append,
+        fail,
+      );
+      return () => {
+        active = false;
+        subscription.unsubscribe();
+      };
+    },
+  );
+
+  return (
+    <>
+      <div
+        aria-busy={request() || props.busy ? "true" : "false"}
+        class={cn(
+          "grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3",
+          props.busy && "opacity-60",
+        )}
       >
-        Previous
-      </Button>
-      <span aria-live="polite" class="text-sm text-muted-foreground">
-        Page {props.pageNumber}
-      </span>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        class="h-11 sm:h-8"
-        disabled={!props.canNext}
-        onClick={() => props.onNext()}
-      >
-        Next
-      </Button>
-    </nav>
+        <For each={items()} keyed={(item) => item.expense._id}>
+          {(item) => (
+            <button
+              type="button"
+              class="w-full text-left [contain-intrinsic-block-size:auto_140px] [content-visibility:auto] disabled:cursor-wait"
+              disabled={props.busy}
+              onClick={() => {
+                if (!props.busy) props.edit(item());
+              }}
+            >
+              <ExpenseItem {...expenseDetails(item())} />
+            </button>
+          )}
+        </For>
+      </div>
+      <div class="mt-4 space-y-2 pb-20 text-center text-sm text-muted-foreground md:pb-4">
+        <p role="status">{status()}</p>
+        <Show when={more()}>
+          <Show when={!props.busy && !request() && !failed()}>
+            <ScrollTrigger load={load} />
+          </Show>
+          <Button
+            type="button"
+            variant="outline"
+            class="h-11"
+            disabled={props.busy || !!request()}
+            onClick={load}
+          >
+            {failed() ? "Retry loading more" : "Load more expenses"}
+          </Button>
+        </Show>
+      </div>
+    </>
   );
 }
 
@@ -149,14 +259,7 @@ function ExpenseSearchResults(props: {
   connectionId: Id<"user_connections">;
   search: string;
   payer: PayerFilter;
-  cursor: string | null;
-  pageNumber: number;
-  canPrevious: boolean;
   filterPending: boolean;
-  onPrevious: () => void;
-  onNext: (continueCursor: string) => void;
-  onFirst: () => void;
-  onLedgerChange: () => void;
   onDeleted: () => void;
 }) {
   // Keep drafts alive when a remote write moves the card off this page.
@@ -170,24 +273,16 @@ function ExpenseSearchResults(props: {
   const summary = createQuery(api.expenses.getSharedSummary, () => ({
     connectionId: props.connectionId,
   }));
-  // Cursor boundaries refer to the ledger at the time they were collected.
-  // Restart without moving focus when either participant changes the ledger.
-  let seenVersion: number | undefined;
-  createEffect(
-    () => summary()?.ledgerVersion,
-    (version) => {
-      if (seenVersion !== undefined && version !== seenVersion)
-        props.onLedgerChange();
-      seenVersion = version;
-    },
-  );
-  const results = createQuery(api.expenses.searchSharedExpenses, () => ({
+  const filters = createMemo(() => ({
     connectionId: props.connectionId,
     search: props.search,
     payer: props.payer,
+  }));
+  const results = createQuery(api.expenses.searchSharedExpenses, () => ({
+    ...filters(),
     paginationOpts: {
       numItems: expensePageSize,
-      cursor: props.cursor,
+      cursor: null,
     },
   }));
   const loadingFallback = () => (
@@ -204,85 +299,35 @@ function ExpenseSearchResults(props: {
       {(summaryResult) => (
         <Show when={results()} fallback={loadingFallback()}>
           {(result) => {
-            const indexing = () => result().indexing;
-            const hasItems = () => result().page.length > 0;
             const queryPending = () => isPending(() => results());
             const busy = () =>
               props.filterPending ||
               queryPending() ||
               result().ledgerVersion !== summaryResult().ledgerVersion;
-            const canPrevious = () => !busy() && props.canPrevious;
-            const canNext = () =>
-              !busy() &&
-              !result().isDone &&
-              !indexing() &&
-              result().continueCursor.length > 0 &&
-              result().continueCursor !== props.cursor;
-            const emptyMessage = () =>
-              indexing()
-                ? "Indexing expenses. Results will appear automatically."
-                : props.pageNumber > 1
-                  ? "This page is empty. Return to the first page."
-                  : "No expenses match this view.";
-
             return (
-              <div aria-busy={busy() ? "true" : "false"}>
-                <VisuallyHidden>
-                  <span role="status">
-                    {busy() ? "Loading expenses..." : ""}
-                  </span>
-                </VisuallyHidden>
+              <>
                 <Show
-                  when={hasItems()}
-                  fallback={
-                    <div class="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground">
-                      <p role="status">{emptyMessage()}</p>
-                      <Show when={!indexing() && props.pageNumber > 1}>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          class="mt-3 h-11 sm:h-8"
-                          disabled={busy()}
-                          onClick={() => {
-                            if (!busy()) props.onFirst();
-                          }}
-                        >
-                          Return to first page
-                        </Button>
-                      </Show>
-                    </div>
-                  }
+                  keyed
+                  when={JSON.stringify([
+                    filters(),
+                    result().ledgerVersion,
+                    result().continueCursor,
+                  ])}
                 >
-                  <div
-                    class={cn(
-                      "grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3",
-                      busy() && "opacity-60",
-                    )}
-                  >
-                    <For
-                      each={result().page}
-                      keyed={(item) => item.expense._id}
-                    >
-                      {(expenseItem) => (
-                        <button
-                          type="button"
-                          class="w-full text-left disabled:cursor-wait"
-                          disabled={busy()}
-                          onClick={() => {
-                            if (!busy())
-                              setDraft({
-                                ...expenseDetails(expenseItem()),
-                                connectionId: props.connectionId,
-                                otherUserId: summaryResult().user._id,
-                              });
-                          }}
-                        >
-                          <ExpenseItem {...expenseDetails(expenseItem())} />
-                        </button>
-                      )}
-                    </For>
-                  </div>
+                  {(_key) => (
+                    <ExpenseFeed
+                      filters={filters()}
+                      first={result()}
+                      busy={busy()}
+                      edit={(item) =>
+                        setDraft({
+                          ...expenseDetails(item),
+                          connectionId: props.connectionId,
+                          otherUserId: summaryResult().user._id,
+                        })
+                      }
+                    />
+                  )}
                 </Show>
                 <Show
                   when={draft()?.connectionId === props.connectionId && draft()}
@@ -299,19 +344,7 @@ function ExpenseSearchResults(props: {
                     />
                   )}
                 </Show>
-
-                <PaginationControls
-                  pageNumber={props.pageNumber}
-                  canPrevious={canPrevious()}
-                  canNext={canNext()}
-                  onPrevious={() => {
-                    if (!busy()) props.onPrevious();
-                  }}
-                  onNext={() => {
-                    if (!busy()) props.onNext(result().continueCursor);
-                  }}
-                />
-              </div>
+              </>
             );
           }}
         </Show>
@@ -328,25 +361,6 @@ export function ConnectionExpenseList(props: {
   const [payerFilter, setPayerFilter] = createSignal<PayerFilter>("all");
   const trimmedSearch = () => debouncedSearch().trim();
   const filterPending = () => searchTerm().trim() !== trimmedSearch();
-  const currentKey = createMemo(
-    () => JSON.stringify([props.connectionId, trimmedSearch(), payerFilter()]),
-    { name: "expenseQueryKey" },
-  );
-  const [pagination, setPagination] = createSignal<PaginationState>(() => ({
-    key: currentKey(),
-    cursors: FIRST_PAGE_CURSORS,
-  }));
-  const cursors = createMemo<ExpensePageCursors>(
-    () => {
-      const state = pagination();
-      return state.key === currentKey() ? state.cursors : FIRST_PAGE_CURSORS;
-    },
-    { name: "expensePageCursors" },
-  );
-  const currentCursor = () => {
-    const stack = cursors();
-    return stack[stack.length - 1] ?? null;
-  };
   let searchInput: HTMLInputElement | undefined;
   const focusSearch = () => {
     queueMicrotask(() => {
@@ -357,15 +371,6 @@ export function ConnectionExpenseList(props: {
       });
     });
   };
-
-  createEffect(
-    () => currentKey(),
-    (key) => {
-      if (untrack(() => pagination().key) !== key) {
-        setPagination({ key, cursors: FIRST_PAGE_CURSORS });
-      }
-    },
-  );
 
   createEffect(
     () => searchTerm(),
@@ -403,40 +408,6 @@ export function ConnectionExpenseList(props: {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
-
-  const handlePrevious = () => {
-    if (filterPending()) return;
-    const stack = cursors();
-    if (stack.length <= 1) return;
-    searchInput?.scrollIntoView({ block: "center" });
-    setPagination({
-      key: currentKey(),
-      cursors: stack.slice(0, -1),
-    });
-  };
-
-  const handleNext = (continueCursor: string) => {
-    if (filterPending()) return;
-    const stack = cursors();
-    const current = stack[stack.length - 1] ?? null;
-    if (!continueCursor || continueCursor === current) return;
-    searchInput?.scrollIntoView({ block: "center" });
-    setPagination({
-      key: currentKey(),
-      cursors: [...stack, continueCursor],
-    });
-  };
-
-  const handleFirst = () => {
-    if (filterPending()) return;
-    if (cursors().length <= 1) return;
-    searchInput?.scrollIntoView({ block: "center" });
-    setPagination({
-      key: currentKey(),
-      cursors: FIRST_PAGE_CURSORS,
-    });
-    focusSearch();
-  };
 
   return (
     <>
@@ -490,7 +461,7 @@ export function ConnectionExpenseList(props: {
                 Couldn't load expenses.
               </p>
               <p class="mt-1 text-muted-foreground">
-                Try a narrower search or restart from the first page.
+                Try a narrower search or reload the list.
               </p>
               <Button
                 type="button"
@@ -498,14 +469,10 @@ export function ConnectionExpenseList(props: {
                 size="sm"
                 class="mt-3 h-11 sm:h-8"
                 onClick={() => {
-                  setPagination({
-                    key: currentKey(),
-                    cursors: FIRST_PAGE_CURSORS,
-                  });
                   reset();
                 }}
               >
-                Retry from first page
+                Retry loading expenses
               </Button>
             </div>
           </div>
@@ -527,20 +494,7 @@ export function ConnectionExpenseList(props: {
             connectionId={props.connectionId}
             search={trimmedSearch()}
             payer={payerFilter()}
-            cursor={currentCursor()}
-            pageNumber={cursors().length}
-            canPrevious={cursors().length > 1}
             filterPending={filterPending()}
-            onPrevious={handlePrevious}
-            onNext={handleNext}
-            onFirst={handleFirst}
-            onLedgerChange={() => {
-              setPagination((state) =>
-                state.cursors.length > 1
-                  ? { ...state, cursors: FIRST_PAGE_CURSORS }
-                  : state,
-              );
-            }}
             onDeleted={focusSearch}
           />
         </Loading>

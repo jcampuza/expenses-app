@@ -1,81 +1,223 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { expensePageSize as PAGE_SIZE } from "../../shared/expenseSearch";
+
 const FIRST_PAGE = { paginationOpts: { numItems: PAGE_SIZE, cursor: null } };
+const SECOND_PAGE_CURSOR = String(PAGE_SIZE);
 const card = (page: Page, n: number) =>
   page.getByRole("button", {
     name: new RegExp(`Expense ${String(n).padStart(2, "0")}`),
   });
 const button = (page: Page, name: RegExp) => page.getByRole("button", { name });
 const balance = (page: Page) => page.getByText(/Other owes \$5\.00/);
+const status = (page: Page) => page.locator("p[role='status']");
+const loadMore = (page: Page) =>
+  page.getByRole("button", { name: "Load more expenses", exact: true });
+const trigger = (page: Page) => page.locator('div[aria-hidden="true"].h-px');
 const lastSearch = (page: Page) =>
   page.evaluate("window.__fixtureSearchArgs") as Promise<unknown>;
 const expectSearch = async (page: Page, expected: Record<string, unknown>) =>
   expect(await lastSearch(page)).toMatchObject(expected);
+const nextFrames = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            setTimeout(resolve, 50);
+          });
+        });
+      }),
+  );
+const scrollPageIntoView = (page: Page, n: number) =>
+  card(page, n).scrollIntoViewIfNeeded();
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/tests/browser/index.html?paged");
   await expect(card(page, 1)).toBeVisible();
 });
 
-test("next and previous move between server pages", async ({ page }) => {
+test("scrolling appends the next page and keeps cards when scrolling back", async ({
+  page,
+}) => {
   await expect(card(page, PAGE_SIZE)).toBeVisible();
   await expect(card(page, PAGE_SIZE + 1)).toHaveCount(0);
-  await button(page, /Next/i).click();
+  await expect(status(page)).toHaveText(`${PAGE_SIZE} expenses loaded`);
+  await expect(loadMore(page)).toBeVisible();
+  await expect(trigger(page)).toHaveCount(1);
+
+  await scrollPageIntoView(page, PAGE_SIZE);
   await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
   await expect(card(page, PAGE_SIZE * 2)).toBeVisible();
-  await expect(card(page, 1)).toHaveCount(0);
+  await expect(status(page)).toHaveText(
+    `${PAGE_SIZE * 2} expenses · End of list`,
+  );
+  await expect(loadMore(page)).toHaveCount(0);
+  await expect(trigger(page)).toHaveCount(0);
   await expectSearch(page, {
-    paginationOpts: { numItems: PAGE_SIZE, cursor: expect.any(String) },
+    paginationOpts: { numItems: PAGE_SIZE, cursor: SECOND_PAGE_CURSOR },
   });
-  await button(page, /Previous/i).click();
+
+  await scrollPageIntoView(page, 1);
   await expect(card(page, 1)).toBeVisible();
-  await expect(card(page, PAGE_SIZE + 1)).toHaveCount(0);
-  await expectSearch(page, FIRST_PAGE);
+  await expect(card(page, PAGE_SIZE + 1)).toHaveCount(1);
+  await expect(card(page, PAGE_SIZE * 2)).toHaveCount(1);
+  await expect(status(page)).toHaveText(
+    `${PAGE_SIZE * 2} expenses · End of list`,
+  );
 });
 
-test("search and payer reset paging", async ({ page }) => {
-  const search = page.getByLabel("Search expenses");
-  await button(page, /Next/i).click();
+test("prefetches before the trigger reaches the viewport", async ({ page }) => {
+  await page.goto(`/tests/browser/index.html?paged=${PAGE_SIZE * 3}`);
+  await expect(card(page, 1)).toBeVisible();
+  const marker = trigger(page);
+  await expect(marker).toHaveCount(1);
+  const initialDistance = await marker.evaluate(
+    (element) => element.getBoundingClientRect().top - window.innerHeight,
+  );
+  expect(initialDistance).toBeGreaterThan(0);
+  await nextFrames(page);
+  await expect(card(page, PAGE_SIZE + 1)).toHaveCount(0);
+
+  const prefetchDistance = await page.evaluate(() => {
+    const element = document.querySelector('div[aria-hidden="true"].h-px');
+    if (!(element instanceof HTMLElement)) {
+      throw new Error("Missing scroll trigger");
+    }
+    const top = element.getBoundingClientRect().top + window.scrollY;
+    window.scrollTo(0, Math.max(0, top - window.innerHeight - 160));
+    return element.getBoundingClientRect().top - window.innerHeight;
+  });
+  expect(prefetchDistance).toBeGreaterThan(0);
+  expect(prefetchDistance).toBeLessThanOrEqual(600);
+
   await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
+  await expect(card(page, PAGE_SIZE * 2)).toBeVisible();
+  await expect(status(page)).toHaveText(`${PAGE_SIZE * 2} expenses loaded`);
+  await expect(loadMore(page)).toBeEnabled();
+});
+
+test("Load more expenses falls back when IntersectionObserver is unavailable", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "IntersectionObserver", {
+      configurable: true,
+      value: undefined,
+      writable: true,
+    });
+  });
+  await page.goto("/tests/browser/index.html?paged");
+  await expect(card(page, 1)).toBeVisible();
+  await expect(card(page, PAGE_SIZE + 1)).toHaveCount(0);
+  await expect(status(page)).toHaveText(`${PAGE_SIZE} expenses loaded`);
+  await expect(loadMore(page)).toBeEnabled();
+
+  await scrollPageIntoView(page, PAGE_SIZE);
+  await nextFrames(page);
+  await expect(card(page, PAGE_SIZE + 1)).toHaveCount(0);
+
+  await loadMore(page).click();
+  await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
+  await expect(card(page, PAGE_SIZE * 2)).toBeVisible();
+  await expect(status(page)).toHaveText(
+    `${PAGE_SIZE * 2} expenses · End of list`,
+  );
+  await expect(loadMore(page)).toHaveCount(0);
+  await expectSearch(page, {
+    paginationOpts: { numItems: PAGE_SIZE, cursor: SECOND_PAGE_CURSOR },
+  });
+});
+
+test("loading more shows a pending state and hides the scroll trigger", async ({
+  page,
+}) => {
+  await page.goto(`/tests/browser/index.html?paged=${PAGE_SIZE * 3}`);
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("fixture:hold-search")),
+  );
+  await scrollPageIntoView(page, PAGE_SIZE);
+  await expect(status(page)).toHaveText("Loading more expenses...");
+  await expect(loadMore(page)).toBeDisabled();
+  await expect(trigger(page)).toHaveCount(0);
+  await expect(card(page, PAGE_SIZE + 1)).toHaveCount(0);
+  await expectSearch(page, {
+    paginationOpts: { numItems: PAGE_SIZE, cursor: SECOND_PAGE_CURSOR },
+  });
+
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("fixture:resolve-search")),
+  );
+  await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
+  await expect(status(page)).toHaveText(`${PAGE_SIZE * 2} expenses loaded`);
+  await expect(loadMore(page)).toBeEnabled();
+  await expect(trigger(page)).toHaveCount(1);
+});
+
+test("search and payer filters reset appended pages", async ({ page }) => {
+  const search = page.getByLabel("Search expenses");
+  await scrollPageIntoView(page, PAGE_SIZE);
+  await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
+  await expect(status(page)).toHaveText(
+    `${PAGE_SIZE * 2} expenses · End of list`,
+  );
+
   await search.fill("Expense 02");
   await expect(card(page, 2)).toBeVisible();
+  await expect(card(page, 1)).toHaveCount(0);
   await expect(card(page, PAGE_SIZE + 1)).toHaveCount(0);
+  await expect(status(page)).toHaveText("1 expense · End of list");
+  await expect(loadMore(page)).toHaveCount(0);
   await expectSearch(page, {
     ...FIRST_PAGE,
     search: "Expense 02",
     payer: "all",
   });
+
   await search.fill("");
   await expect(card(page, 1)).toBeVisible();
   await expect(card(page, PAGE_SIZE + 1)).toHaveCount(0);
-  await button(page, /Next/i).click();
+  await expect(status(page)).toHaveText(`${PAGE_SIZE} expenses loaded`);
+  await scrollPageIntoView(page, PAGE_SIZE);
   await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
-  await button(page, /You paid/i).click();
+
+  await button(page, /^You paid$/i).click();
   await expect(card(page, 1)).toBeVisible();
   await expect(card(page, 2)).toHaveCount(0);
   await expect(card(page, PAGE_SIZE + 1)).toHaveCount(0);
+  await expect(status(page)).toHaveText("13 expenses · End of list");
+  await expect(loadMore(page)).toHaveCount(0);
   await expectSearch(page, { ...FIRST_PAGE, payer: "mine" });
-  await button(page, /They paid/i).click();
+
+  await button(page, /^They paid$/i).click();
   await expect(card(page, 2)).toBeVisible();
   await expect(card(page, 1)).toHaveCount(0);
+  await expect(status(page)).toHaveText(`${PAGE_SIZE} expenses loaded`);
+  await expect(loadMore(page)).toBeEnabled();
+  await expectSearch(page, { ...FIRST_PAGE, payer: "theirs" });
+
   await button(page, /^All$/).click();
   await expect(card(page, 1)).toBeVisible();
   await expect(card(page, 2)).toBeVisible();
+  await expect(card(page, PAGE_SIZE + 1)).toHaveCount(0);
+  await expectSearch(page, { ...FIRST_PAGE, payer: "all" });
 });
 
-test("pending search disables Next until the debounce applies", async ({
+test("pending search disables Load more until the debounce applies", async ({
   page,
 }) => {
   await page.goto(`/tests/browser/index.html?paged=${PAGE_SIZE * 3}`);
-  await button(page, /Next/i).click();
+  await scrollPageIntoView(page, PAGE_SIZE);
   await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
-  await expect(button(page, /Next/i)).toBeEnabled();
+  await expect(loadMore(page)).toBeEnabled();
+  await expect(status(page)).toHaveText(`${PAGE_SIZE * 2} expenses loaded`);
+  await scrollPageIntoView(page, 1);
   await page.clock.install();
   const search = page.getByLabel("Search expenses");
   await search.fill("Expense");
-  await expect(button(page, /Next/i)).toBeDisabled();
+  await expect(loadMore(page)).toBeDisabled();
   await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
+  await expect(status(page)).toHaveText("Loading expenses...");
   await page.clock.fastForward(350);
   await page.clock.resume();
   await expect(card(page, 1)).toBeVisible();
@@ -84,31 +226,34 @@ test("pending search disables Next until the debounce applies", async ({
     ...FIRST_PAGE,
     search: "Expense",
   });
-  await expect(button(page, /Next/i)).toBeEnabled();
-  await button(page, /Next/i).click();
+  await expect(loadMore(page)).toBeEnabled();
+  await expect(status(page)).toHaveText(`${PAGE_SIZE} expenses loaded`);
+  await scrollPageIntoView(page, PAGE_SIZE);
   await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
 });
 
-test("pending filter query disables Next until results land", async ({
+test("pending You paid filter disables Load more until results land", async ({
   page,
 }) => {
-  await expect(button(page, /Next/i)).toBeEnabled();
+  await expect(loadMore(page)).toBeEnabled();
   await page.evaluate(() =>
     window.dispatchEvent(new Event("fixture:hold-search")),
   );
   await button(page, /^You paid$/i).click();
   await expectSearch(page, { ...FIRST_PAGE, payer: "mine" });
-  await expect(button(page, /Next/i)).toBeDisabled();
+  await expect(loadMore(page)).toBeDisabled();
   await expect(card(page, 2)).toBeVisible();
+  await expect(status(page)).toHaveText("Loading expenses...");
   await page.evaluate(() =>
     window.dispatchEvent(new Event("fixture:resolve-search")),
   );
   await expect(card(page, 1)).toBeVisible();
   await expect(card(page, 2)).toHaveCount(0);
-  await expect(button(page, /Next/i)).toBeDisabled();
+  await expect(status(page)).toHaveText("13 expenses · End of list");
+  await expect(loadMore(page)).toHaveCount(0);
 });
 
-test("pending They paid filter re-enables Next after results land", async ({
+test("pending They paid filter re-enables Load more after results land", async ({
   page,
 }) => {
   await page.goto(`/tests/browser/index.html?paged=${PAGE_SIZE * 3}`);
@@ -118,14 +263,15 @@ test("pending They paid filter re-enables Next after results land", async ({
   );
   await button(page, /^They paid$/i).click();
   await expectSearch(page, { ...FIRST_PAGE, payer: "theirs" });
-  await expect(button(page, /Next/i)).toBeDisabled();
+  await expect(loadMore(page)).toBeDisabled();
   await expect(card(page, 1)).toBeVisible();
   await page.evaluate(() =>
     window.dispatchEvent(new Event("fixture:resolve-search")),
   );
   await expect(card(page, 2)).toBeVisible();
   await expect(card(page, 1)).toHaveCount(0);
-  await expect(button(page, /Next/i)).toBeEnabled();
+  await expect(loadMore(page)).toBeEnabled();
+  await expect(status(page)).toHaveText(`${PAGE_SIZE} expenses loaded`);
 });
 
 test("stale cards are blocked while the filter is pending", async ({
@@ -182,18 +328,29 @@ test("editing inside the active payer filter removes the row and updates the bal
   await expectSearch(page, { ...FIRST_PAGE, payer: "mine" });
 });
 
-test("indexing shows progress and disables paging", async ({ page }) => {
+test("indexing shows progress without paging controls and recovers", async ({
+  page,
+}) => {
   await page.goto("/tests/browser/index.html?paged&indexing=1");
   await expect(
     page.getByRole("status").filter({ hasText: /Indexing expenses/i }),
   ).toBeVisible();
   await expect(card(page, 1)).toHaveCount(0);
-  await expect(button(page, /Next/i)).toBeDisabled();
-  await expect(button(page, /Previous/i)).toBeDisabled();
+  await expect(loadMore(page)).toHaveCount(0);
+  await expect(trigger(page)).toHaveCount(0);
+
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("fixture:resolve-search")),
+  );
+  await expect(card(page, 1)).toBeVisible();
+  await expect(loadMore(page)).toBeEnabled();
+  await expect(status(page)).toHaveText(`${PAGE_SIZE} expenses loaded`);
 });
 
-test("search errors can retry from the first page", async ({ page }) => {
-  await button(page, /Next/i).click();
+test("search errors retry from the first page with Retry loading expenses", async ({
+  page,
+}) => {
+  await scrollPageIntoView(page, PAGE_SIZE);
   await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
   await page.evaluate(() =>
     window.dispatchEvent(new Event("fixture:fail-search")),
@@ -201,19 +358,23 @@ test("search errors can retry from the first page", async ({ page }) => {
   await expect(page.getByRole("alert")).toContainText(
     /Couldn't load expenses/i,
   );
+  await expect(button(page, /^Retry loading expenses$/i)).toBeVisible();
   await page.evaluate(() =>
     window.dispatchEvent(new Event("fixture:resolve-search")),
   );
-  await button(page, /Retry from first page/i).click();
+  await button(page, /^Retry loading expenses$/i).click();
   await expect(card(page, 1)).toBeVisible();
-  await expect(button(page, /Next/i)).toBeEnabled();
+  await expect(card(page, PAGE_SIZE + 1)).toHaveCount(0);
+  await expect(loadMore(page)).toBeEnabled();
+  await expect(status(page)).toHaveText(`${PAGE_SIZE} expenses loaded`);
   await expectSearch(page, FIRST_PAGE);
 });
 
-test("a draft survives a remote insertion while on page two", async ({
+test("a draft survives a remote insertion and refreshed pages", async ({
   page,
 }) => {
-  await button(page, /Next/i).click();
+  await scrollPageIntoView(page, PAGE_SIZE);
+  await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
   await card(page, PAGE_SIZE + 1).click();
   const dialog = page.getByRole("dialog", { name: "Edit Expense" });
   const name = dialog.getByLabel("Name", { exact: true });
@@ -221,32 +382,51 @@ test("a draft survives a remote insertion while on page two", async ({
   await page.evaluate(() =>
     window.dispatchEvent(new Event("fixture:remote-insert")),
   );
-  await expect.poll(() => lastSearch(page)).toMatchObject(FIRST_PAGE);
+  await expect(dialog).toBeVisible();
   await expect(name).toHaveValue("Unsaved changes");
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /Remote purchase/ }),
+  ).toBeVisible();
+  // The marker may still be near the viewport and append a fresh second page.
+  await expect(card(page, PAGE_SIZE * 2)).toHaveCount(0);
+  await expect(card(page, 1)).toHaveCount(1);
 });
 
-test("another participant changing the ledger invalidates old page boundaries", async ({
+test("another participant changing the ledger drops appended pages and restarts from the live first page", async ({
   page,
 }) => {
-  await button(page, /Next/i).click();
+  await scrollPageIntoView(page, PAGE_SIZE);
   await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
+  await expect(card(page, PAGE_SIZE * 2)).toBeVisible();
+  await scrollPageIntoView(page, 1);
   await page.evaluate(() =>
     window.dispatchEvent(new Event("fixture:remote-insert")),
   );
-  await expect(button(page, /Remote purchase/i)).toBeVisible();
-  await expectSearch(page, FIRST_PAGE);
-  await button(page, /Next/i).click();
+  await expect(
+    page.getByRole("button", { name: /Remote purchase/ }),
+  ).toBeVisible();
+  await expect(card(page, PAGE_SIZE + 1)).toHaveCount(0);
+  await expect(status(page)).toHaveText(`${PAGE_SIZE} expenses loaded`);
+  await scrollPageIntoView(page, PAGE_SIZE - 1);
   await expect(card(page, PAGE_SIZE)).toBeVisible();
+  await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
+  await expect(card(page, PAGE_SIZE * 2)).toHaveCount(0);
+  await expect(status(page)).toHaveText(`${PAGE_SIZE * 2} expenses loaded`);
 });
 
-test("deleting on a later page restarts pagination and restores focus", async ({
+test("deleting from an appended page returns to End of list and restores focus", async ({
   page,
 }) => {
   await page.goto(`/tests/browser/index.html?paged=${PAGE_SIZE + 1}`);
   await expect(card(page, 1)).toBeVisible();
-  await button(page, /Next/i).click();
+  await scrollPageIntoView(page, PAGE_SIZE);
   await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
-  await expect(button(page, /Previous/i)).toBeEnabled();
+  await expect(status(page)).toHaveText(
+    `${PAGE_SIZE + 1} expenses · End of list`,
+  );
+  await expect(loadMore(page)).toHaveCount(0);
   page.once("dialog", (dialog) => {
     void dialog.accept();
   });
@@ -255,17 +435,16 @@ test("deleting on a later page restarts pagination and restores focus", async ({
   await dialog.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(dialog).not.toBeVisible();
   await expect(card(page, PAGE_SIZE + 1)).toHaveCount(0);
-  await expect(card(page, 1)).toBeVisible();
+  await expect(card(page, 1)).toHaveCount(1);
+  await expect(card(page, PAGE_SIZE)).toHaveCount(1);
   await expect(page.getByLabel("Search expenses")).toBeFocused();
-  await expect(button(page, /Previous/i)).toBeDisabled();
-  await expect(card(page, PAGE_SIZE)).toBeVisible();
-  await expectSearch(page, FIRST_PAGE);
-  await expect(button(page, /Next/i)).toBeDisabled();
+  await expect(loadMore(page)).toHaveCount(0);
+  await expect(status(page)).toHaveText(`${PAGE_SIZE} expenses · End of list`);
 });
 
 test("empty results keep balance unchanged", async ({ page }) => {
   await expect(balance(page)).toBeVisible();
-  await button(page, /Next/i).click();
+  await scrollPageIntoView(page, PAGE_SIZE);
   await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
   await expect(balance(page)).toBeVisible();
   const search = page.getByLabel("Search expenses");
@@ -275,10 +454,14 @@ test("empty results keep balance unchanged", async ({ page }) => {
   ).toBeVisible();
   await expect(card(page, 1)).toHaveCount(0);
   await expect(card(page, PAGE_SIZE + 1)).toHaveCount(0);
+  await expect(loadMore(page)).toHaveCount(0);
   await expect(balance(page)).toBeVisible();
   await expectSearch(page, { ...FIRST_PAGE, search: "zxqnomatches" });
   await search.fill("");
-  await button(page, /You paid/i).click();
+  await expect(card(page, 1)).toBeVisible();
+  await expect(card(page, PAGE_SIZE + 1)).toHaveCount(0);
+  await expect(balance(page)).toBeVisible();
+  await button(page, /^You paid$/i).click();
   await expect(card(page, 1)).toBeVisible();
   await expect(balance(page)).toBeVisible();
 });

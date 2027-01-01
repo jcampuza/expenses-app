@@ -68,7 +68,13 @@ export function markLedgerChanged(
       },
 ) {
   let balance = connection.inviterBalance;
-  if (change === "invalidate") balance = undefined;
+  // Legacy imports may still have unlinked shares that never contributed
+  // to a saved total. Recompute from the ledger until reconciliation.
+  if (
+    change === "invalidate" ||
+    change.previous?.some((row) => !row.otherUserId)
+  )
+    balance = undefined;
   else if (balance) {
     if (change.previous) {
       const prior = change.previous.find(

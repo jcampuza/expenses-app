@@ -205,7 +205,14 @@ function queryValue(name: string, args: unknown) {
 }
 
 const [lastMutation, setLastMutation] = createSignal<unknown>(null);
-const fixtureWindow = window as unknown as { __fixtureSearchArgs?: unknown };
+const fixtureWindow = window as unknown as {
+  __fixtureSearchArgs?: unknown;
+  __searchSubscriptions: number;
+  __searchRequests: number;
+};
+fixtureWindow.__searchSubscriptions = 0;
+fixtureWindow.__searchRequests = 0;
+let failAppend = params.has("failAppend");
 const listeners = new Set<{
   name: string;
   args: unknown;
@@ -281,9 +288,26 @@ const client = {
     const storedArgs = clone(args ?? {});
     if (name === "expenses:searchSharedExpenses") {
       fixtureWindow.__fixtureSearchArgs = storedArgs;
+      fixtureWindow.__searchSubscriptions++;
+      fixtureWindow.__searchRequests++;
     }
     const listener = { name, args: storedArgs, callback, onError };
     listeners.add(listener);
+    if (
+      name === "expenses:searchSharedExpenses" &&
+      !searchError &&
+      !searchHold
+    ) {
+      queueMicrotask(() => {
+        if (!listeners.has(listener)) return;
+        if (failAppend && (storedArgs as SearchArgs).paginationOpts?.cursor) {
+          failAppend = false;
+          onError?.(new Error("Append failed"));
+          return;
+        }
+        if (!searchHold && !searchError) callback(queryValue(name, storedArgs));
+      });
+    }
     if (name === "expenses:searchSharedExpenses" && searchError) {
       onError?.(new Error("Simulated search query failure"));
     }
@@ -293,7 +317,13 @@ const client = {
     return {
       getCurrentValue: () =>
         unavailable() ? undefined : queryValue(name, storedArgs),
-      unsubscribe: () => listeners.delete(listener),
+      unsubscribe: () => {
+        if (
+          listeners.delete(listener) &&
+          name === "expenses:searchSharedExpenses"
+        )
+          fixtureWindow.__searchSubscriptions--;
+      },
     };
   },
 } as unknown as ConvexClient;

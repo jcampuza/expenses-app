@@ -101,6 +101,44 @@ test("summary and dashboard stay within ten document reads after 100 writes", as
   );
 });
 
+test("editing an unindexed import invalidates the saved total until verified", async () => {
+  const t = makeTest();
+  const { alice, id, a, b } = await makePair(t);
+  const expenseId = await t.run(async (ctx) => {
+    const expenseId = await ctx.db.insert("expenses", {
+      name: "Pending",
+      date: "2026-01-01",
+      currency: "USD",
+      paidBy: a,
+      totalCost: 10,
+    });
+    for (const userId of [a, b])
+      await ctx.db.insert("user_expenses", {
+        expenseId,
+        userId,
+        amountPaid: userId === a ? 10 : 0,
+        amountOwed: 5,
+      });
+    return expenseId;
+  });
+  await alice.client.mutation(updateQ, {
+    connectionId: id,
+    id: expenseId,
+    paidBy: b,
+    splitEqually: false,
+    totalCost: 11,
+  });
+  expect((await sum(alice.client, id)).totalBalance).toBe(-11);
+  expect(
+    (
+      await t.mutation(internal.balances.reconcile, {
+        connectionId: id,
+        dryRun: true,
+      })
+    ).status,
+  ).toBe("missing");
+});
+
 test("saved balances follow payer and split edits, deletion, audit and repair", async () => {
   const t = makeTest();
   const { alice, bob, id, a, b } = await makePair(t);
