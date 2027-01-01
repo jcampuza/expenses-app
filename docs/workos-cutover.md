@@ -1,6 +1,6 @@
 # ExpenseMate: Clerk → WorkOS production cutover
 
-**Status: proposed.** [Draft PR #45](https://github.com/jcampuza/expenses-app/pull/45) is a staging experiment. Keep production on Clerk until the readiness checks below pass.
+**Status: production settings saved; cutover pending.** [Draft PR #45](https://github.com/jcampuza/expenses-app/pull/45) remains a staging experiment. Keep production on Clerk until the readiness checks below pass.
 
 **Order:** deploy compatibility with Clerk still active → link production identities → test a small group → switch sign-in → retire Clerk in a later release. No expense import is needed. The runtime switch is implemented for an isolated rehearsal only.
 
@@ -54,9 +54,10 @@ Use `https://www.expensemate.fyi` as the canonical origin. Vercel redirects the 
 ### Readiness checks
 
 - [ ] Name a release owner and a rollback operator. Record the current frontend deployment, backend revision, production Convex target, auth settings and recovery access privately. Agree on the maintenance window, rollback criteria and when to reassess removal. Notify users to use their existing Google account and expect to sign in again.
-- [ ] Confirm WorkOS production activation, plan and domain costs before authorizing charges. Configure the production application, domain ownership, DNS/TLS and support contact. Keep staging and production clients, keys and redirect lists separate.
-- [ ] Configure [Google OAuth](https://workos.com/docs/integrations/google-oauth) in the production Google project. Use a separate client so Clerk keeps working. Register the redirect URI WorkOS supplies **in Google**. Check consent screen, scopes, publishing status and any verification requirements. Enable only approved sign-in methods; disable demo/test methods.
-- [ ] **In WorkOS**, register the exact production app origin for CORS, the app's `/callback` and post-logout destination. Confirm direct callback requests reach the SPA. Apply the [signed profile template](../README.md#workos-staging-preview) and verify actual Google claims, including separate name parts. Keep identity matching independent of display names.
+- [x] Created the separate WorkOS Production environment and renamed the application ExpenseMate. Verified the redirect, sign-out destination and [signed profile template](../README.md#workos-staging-preview). Hosted sign-in offers Google only. Public sign-up is disabled pending reviewed provisioning. No paid domain or enterprise connection was configured.
+- [x] Created the **ExpenseMate WorkOS Production** web client in the existing Google project, preserving the Clerk client. Confirmed the production PKCE authorization flow reaches Google with the correct redirect and only `userinfo.email` and `userinfo.profile`. The project remains External / Testing. [Google's basic-profile exception](https://support.google.com/cloud/answer/15549945?hl=en) applies to this scope set. Reassess branding and publishing before expanding scopes.
+- [x] Saved all four variables in Vercel Production. The application-specific key has only [`authn:write`](https://workos.com/docs/reference/scopes#authn), for code exchange and refresh. An operator must separately authorize any user provisioning; do not broaden the runtime key.
+- [ ] Verify the support contact and production domain, and confirm a provisioned pilot can sign in with Google. Verify actual signed profile claims, including separate name parts. Keep identity matching independent of display names.
 - [ ] Verify the same-origin Vercel function on the deployed domain. Check `__Host-` scope, `Secure`, `HttpOnly`, SameSite, origin rejection and refresh rotation in Safari and Chrome. Confirm `/api/auth` reaches the function and `/callback` reaches the SPA. Never fall back to staging local storage.
 - [ ] Verify production issuer, subject, signing algorithm, JWKS and audience against a real production token and [Convex AuthKit guidance](https://docs.convex.dev/auth/authkit/add-to-app). Bind verification to the production client; reject staging and unrelated clients. Test expired and invalid tokens. Keep credentials, exports and token contents out of logs, PRs and browser bundles.
 
