@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { handleAuth } from "../../api/auth";
+import { previewUrl, workosClientId } from "../../shared/workos";
 
 const APP_ORIGIN = "https://expenses.test";
 const CLIENT_ID = "client_synthetic_test";
@@ -9,6 +10,10 @@ const SESSION_COOKIE = "__Host-expensemate";
 const FLOW_COOKIE = "__Host-expensemate-flow";
 
 const envKeys = [
+  "VERCEL_ENV",
+  "VERCEL_URL",
+  "VERCEL_BRANCH_URL",
+  "WORKOS_PREVIEW_COOKIE_PASSWORD",
   "WORKOS_APP_ORIGIN",
   "WORKOS_CLIENT_ID",
   "WORKOS_API_KEY",
@@ -20,6 +25,7 @@ const originalEnv = new Map<string, string | undefined>();
 beforeEach(() => {
   originalEnv.clear();
   for (const key of envKeys) originalEnv.set(key, process.env[key]);
+  delete process.env.VERCEL_ENV;
   process.env.WORKOS_APP_ORIGIN = APP_ORIGIN;
   process.env.WORKOS_CLIENT_ID = CLIENT_ID;
   process.env.WORKOS_API_KEY = API_KEY;
@@ -129,6 +135,43 @@ test("POST login starts PKCE and stores state and verifier in an HttpOnly cookie
   expect(verifier).toMatch(/^[A-Za-z0-9_-]{43}$/);
   expect(await pkceChallenge(verifier)).toBe(codeChallenge);
   expect(cookies.has(SESSION_COOKIE)).toBe(false);
+});
+
+test("preview PKCE accepts only the current deployment and branch, with staging credentials", async () => {
+  const branch = "expenses-app-git-testing-jcampuzas-projects.vercel.app";
+  const deployment = "expenses-app-abc123-jcampuzas-projects.vercel.app";
+  process.env.VERCEL_ENV = "preview";
+  process.env.VERCEL_BRANCH_URL = branch;
+  process.env.VERCEL_URL = deployment;
+  process.env.WORKOS_PREVIEW_COOKIE_PASSWORD = COOKIE_PASSWORD;
+  const login = (host: string, origin = `https://${host}`) =>
+    handleAuth(
+      new Request(`https://${host}/api/auth?action=login`, {
+        method: "POST",
+        headers: csrfHeaders({ origin }),
+      }),
+    );
+  expect((await login(branch)).status).toBe(404);
+  delete process.env.WORKOS_API_KEY;
+  for (const host of [branch, deployment]) {
+    const response = await login(host);
+    expect(response.status).toBe(200);
+    const url = new URL((await response.json()).url);
+    expect(url.searchParams.get("redirect_uri")).toBe(
+      `https://${host}/api/auth`,
+    );
+    expect(url.searchParams.get("client_id")).toBe(workosClientId(previewUrl));
+    expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+  }
+  expect((await login(branch, `https://${deployment}`)).status).toBe(403);
+  expect((await login(branch.replace("testing", "other"))).status).toBe(404);
+  process.env.VERCEL_URL = "other.vercel.app";
+  expect((await login("other.vercel.app")).status).toBe(404);
+  delete process.env.WORKOS_PREVIEW_COOKIE_PASSWORD;
+  expect((await login(branch)).status).toBe(404);
+  process.env.VERCEL_ENV = "production";
+  process.env.WORKOS_API_KEY = API_KEY;
+  expect((await login(branch)).status).toBe(404);
 });
 
 test("GET callback rejects a missing flow cookie before exchanging a code", async () => {
