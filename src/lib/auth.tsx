@@ -52,9 +52,14 @@ export function AuthProvider(props: ParentProps) {
 
     const onState = (next: AuthState) => {
       if (disposed || reloadRequired()) return;
-      // Never open a ledger silently from a restored session on a dual deployment.
-      if (dualId && next.sessionId !== untrack(state).sessionId) {
-        setConfirmAccount(!!next.sessionId);
+      // Confirm the pilot account or an unexpected in-place account switch.
+      const previous = untrack(state);
+      if (dualId && next.sessionId !== previous.sessionId) {
+        setConfirmAccount(
+          !!next.sessionId &&
+            (untrack(workosPilot) ||
+              (!!previous.user && previous.user.id !== next.user?.id)),
+        );
       }
       setState(next);
     };

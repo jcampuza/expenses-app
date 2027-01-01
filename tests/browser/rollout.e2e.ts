@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("a restored account needs confirmation and switching mode unmounts the ledger", async ({
+test("only a pilot restore needs confirmation and switching mode unmounts the ledger", async ({
   page,
 }) => {
   await page.route("**/shared/workos-preview.ts", (route) =>
@@ -17,7 +17,7 @@ test("a restored account needs confirmation and switching mode unmounts the ledg
       body: `export * from "/src/lib/rollout.ts?original";
       export function subscribeRollout(url, update) {
         window.policy = update;
-        update({mode:"pilot", frozen:true});
+        update({mode:location.search ? "pilot" : "workos", frozen:true});
         return () => { delete window.policy; };
       }`,
     }),
@@ -46,4 +46,7 @@ test("a restored account needs confirmation and switching mode unmounts the ledg
   await expect(page.getByText(/Sign-in options changed/)).toBeVisible();
   await expect(ledger).toHaveCount(0);
   expect(await page.evaluate(() => "policy" in window)).toBe(false);
+  await page.goto("/tests/browser/rollout.html");
+  await expect(ledger).toBeVisible();
+  await expect(page.getByText(/Continue as/)).toHaveCount(0);
 });
