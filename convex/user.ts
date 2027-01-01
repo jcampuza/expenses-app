@@ -1,9 +1,8 @@
 import { requireIdentity } from "./helpers";
 import { v } from "convex/values";
-import { Doc } from "./_generated/dataModel";
+import { profileFields } from "../shared/profile";
 import { mutation, query, QueryCtx, MutationCtx } from "./_generated/server";
 
-// Helper function to get unique user by token identifier
 const getUserByTokenIdentifier = async (
   ctx: QueryCtx | MutationCtx,
   tokenIdentifier: string,
@@ -33,20 +32,14 @@ export const persist = mutation({
     );
 
     const user = await getUserByTokenIdentifier(ctx, identity.tokenIdentifier);
+    const profile = profileFields(identity);
 
     if (user !== null) {
-      const updates: Partial<Doc<"users">> = {};
-
-      if (user.name !== identity.name) {
-        updates.name = identity.name;
-      }
-
-      if (user.email !== identity.email) {
-        updates.email = identity.email;
-      }
-
-      if (Object.keys(updates).length > 0) {
-        await ctx.db.patch("users", user._id, updates);
+      if (
+        (profile.name && profile.name !== user.name) ||
+        (profile.email && profile.email !== user.email)
+      ) {
+        await ctx.db.patch("users", user._id, profile);
 
         return {
           userId: user._id,
@@ -61,8 +54,8 @@ export const persist = mutation({
     }
 
     const userId = await ctx.db.insert("users", {
-      name: identity.name ?? "Anonymous",
-      email: identity.email ?? "",
+      name: profile.name ?? "Anonymous",
+      email: profile.email ?? "",
       tokenIdentifier: identity.tokenIdentifier,
     });
 
