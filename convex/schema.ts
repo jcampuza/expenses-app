@@ -1,7 +1,20 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
+export const rolloutFields = {
+  mode: v.union(v.literal("clerk"), v.literal("pilot"), v.literal("workos")),
+  frozen: v.boolean(),
+  pilots: v.array(v.id("users")),
+};
+
 export default defineSchema({
+  authRollout: defineTable(rolloutFields),
+  identityLinks: defineTable({
+    userId: v.id("users"),
+    tokenIdentifier: v.string(),
+  })
+    .index("by_userId", ["userId"])
+    .index("by_tokenIdentifier", ["tokenIdentifier"]),
   expenses: defineTable({
     name: v.string(),
     date: v.string(),

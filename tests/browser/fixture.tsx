@@ -28,10 +28,12 @@ import {
 } from "@/components/ui/alert-dialog";
 import "@/styles/globals.css";
 
+const params = new URLSearchParams(window.location.search);
 const data: Record<string, unknown> = {
   "user:getCurrentUserAuthenticated": { _id: "me", name: "Me" },
   "exchangeRates:getSupportedCurrencies": [
     { currency: "USD", rate: 1, date: "2026-09-01" },
+    { currency: "MXN", rate: 15, date: "2026-09-01" },
   ],
   "expenses:getSharedExpenses": {
     user: { _id: "other", name: "Other" },
@@ -43,6 +45,9 @@ const data: Record<string, unknown> = {
           name: "Coffee",
           totalCost: 10,
           currency: "USD",
+          ...(params.has("mxn")
+            ? { originalCurrency: "MXN", originalTotalCost: 150 }
+            : {}),
           date: "2026-09-01",
           paidBy: "me",
           category: "Coffee",
@@ -55,10 +60,8 @@ const data: Record<string, unknown> = {
   },
 };
 const [lastMutation, setLastMutation] = createSignal<unknown>(null);
-let currenciesPending = new URLSearchParams(window.location.search).has(
-  "pendingCurrencies",
-);
-if (new URLSearchParams(window.location.search).get("user") === "other") {
+let currenciesPending = params.has("pendingCurrencies");
+if (params.get("user") === "other") {
   data["user:getCurrentUserAuthenticated"] = { _id: "other", name: "Other" };
   const shared = data["expenses:getSharedExpenses"] as {
     user: { _id: string; name: string };
@@ -69,8 +72,7 @@ if (new URLSearchParams(window.location.search).get("user") === "other") {
   shared.totalBalance = -5;
   shared.items[0]!.balance = -5;
 }
-// The production backend predates the user._id field expected by the forms.
-if (new URLSearchParams(window.location.search).has("legacyUser")) {
+if (params.has("legacyUser")) {
   const shared = data["expenses:getSharedExpenses"] as {
     user: { _id?: string; name: string };
   };
@@ -107,7 +109,7 @@ window.addEventListener("fixture:resolve-currencies", () => {
   currenciesPending = false;
   for (const listener of listeners) {
     if (listener.name === "exchangeRates:getSupportedCurrencies") {
-      listener.callback(data[listener.name]);
+      listener.callback(structuredClone(data[listener.name]));
     }
   }
 });

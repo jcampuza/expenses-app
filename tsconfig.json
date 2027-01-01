@@ -21,6 +21,7 @@
     }
   },
   "include": [
+    "api",
     "src",
     "convex",
     "scripts",

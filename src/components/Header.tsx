@@ -1,4 +1,4 @@
-import { SignedIn, SignedOut, SignInButton } from "@/lib/clerk";
+import { SignedIn, SignedOut, SignInButton } from "@/lib/auth";
 import { useConvexAuth } from "@/lib/convex";
 import { Button } from "@/components/ui/button";
 import { CustomUserButton } from "@/components/CustomUserButton";
@@ -24,7 +24,7 @@ export function Header() {
       </div>
       <div class="flex items-center">
         <SignedOut>
-          <SignInButton mode="modal">
+          <SignInButton>
             <Button variant="link">Sign in</Button>
           </SignInButton>
         </SignedOut>

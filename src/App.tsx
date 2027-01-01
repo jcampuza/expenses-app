@@ -2,7 +2,7 @@ import { Errored } from "solid-js";
 import { pageRoutes } from "virtual:file-routes";
 import { createRouter } from "@solidjs/router";
 import { fileRoutes } from "@solidjs/router/fs";
-import { ClerkProvider, ConvexClerkAuth, useClerkState } from "@/lib/clerk";
+import { AuthProvider, ConvexAuth, useAuthState } from "@/lib/auth";
 import { ConvexSessionProvider } from "@/lib/convex";
 import { PersistGate } from "@/lib/persist-user";
 import { Toaster } from "@/components/ui/toaster";
@@ -13,18 +13,18 @@ const Router = createRouter({ routes: fileRoutes(pageRoutes) });
 
 export default function App() {
   return (
-    <ClerkProvider>
+    <AuthProvider>
       <SessionApp />
-    </ClerkProvider>
+    </AuthProvider>
   );
 }
 
 function SessionApp() {
-  const state = useClerkState();
+  const state = useAuthState();
   return (
-    <ConvexSessionProvider sessionKey={state().session?.id ?? "signed-out"}>
+    <ConvexSessionProvider sessionKey={state().sessionId ?? "signed-out"}>
       {() => (
-        <ConvexClerkAuth>
+        <ConvexAuth>
           <PersistGate>
             <Errored
               fallback={(err, reset) => (
@@ -41,7 +41,7 @@ function SessionApp() {
               </Router>
             </Errored>
           </PersistGate>
-        </ConvexClerkAuth>
+        </ConvexAuth>
       )}
     </ConvexSessionProvider>
   );

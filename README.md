@@ -93,6 +93,27 @@ bun run dev:convex
 
 The `ws` override covers versions pinned by Convex and viem. The TypeScript parser and Solid lint plugin need newer `minimatch` and `parse5` versions respectively. Revisit the overrides when upgrading those packages and verify with `bun audit`.
 
+## WorkOS staging preview
+
+For the production rollout, see the [Clerk → WorkOS cutover runbook](docs/workos-cutover.md).
+
+The `workos-preview` Vercel branch uses an isolated WorkOS-only backend, deployed separately. A second disposable deployment exercises the [dual-provider rehearsal](docs/workos-cutover.md#compatibility-rehearsal). Both are explicitly scoped in `shared/workos-preview.ts`. All other deployments still use Clerk.
+
+Register the exact branch origin for CORS and sign-out, and its `/callback` URL for sign-in. Configure the staging WorkOS JWT template with signed profile claims:
+
+```jsonc
+{
+  "email": {{ user.email }},
+  "name": {{ user.name }},
+  "given_name": {{ user.first_name }},
+  "family_name": {{ user.last_name }}
+}
+```
+
+Google profiles may omit `user.name`. Convex combines the available name parts on the next authenticated profile sync. Account lookup always uses the authenticated token identifier.
+
+Use test data only. The staging browser client uses AuthKit development mode with local storage for refresh tokens. Replace that session strategy before production rollout.
+
 ## Production Build
 
 Create the production frontend bundle:

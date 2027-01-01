@@ -98,7 +98,7 @@ export function AddExpenseForm(props: {
       alert("Category must be selected");
       return;
     }
-    if (typeof currency !== "string" || currency.trim() === "") {
+    if (!currency || currency !== selectedCurrency() || !exchangeRate()) {
       alert("Currency must be selected");
       return;
     }
@@ -196,10 +196,13 @@ export function AddExpenseForm(props: {
             value={selectedCurrency()}
             onChange={(event) => setSelectedCurrency(event.currentTarget.value)}
           >
-            <For each={Array.from(currencies())}>
-              {(currencyData) => (
-                <option value={currencyData.currency}>
-                  {currencyData.currency}
+            <For each={currencies().map(({ currency }) => currency)}>
+              {(currency) => (
+                <option
+                  value={currency}
+                  selected={selectedCurrency() === currency}
+                >
+                  {currency}
                 </option>
               )}
             </For>

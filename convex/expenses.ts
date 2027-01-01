@@ -145,7 +145,7 @@ export const addExpense = mutation({
     updatedAt: v.optional(v.string()),
   }),
   handler: async (ctx, args) => {
-    const me = await getMeDocument(ctx);
+    const me = await getMeDocument(ctx, "write");
 
     // Validate connection and get participants
     const { otherUserId } = await validateConnectionAndGetParticipants(
@@ -242,7 +242,7 @@ export const addExpense = mutation({
 export const updateExpense = mutation({
   args: updateExpenseValidator,
   handler: async (ctx, args) => {
-    const me = await getMeDocument(ctx);
+    const me = await getMeDocument(ctx, "write");
 
     const { id, connectionId } = args;
 
@@ -373,7 +373,7 @@ export const updateExpense = mutation({
 export const deleteExpense = mutation({
   args: { id: v.id("expenses") },
   handler: async (ctx, args) => {
-    const me = await getMeDocument(ctx);
+    const me = await getMeDocument(ctx, "write");
 
     // Fetch the expense to verify ownership if necessary
     const existingExpense = await ctx.db.get("expenses", args.id);

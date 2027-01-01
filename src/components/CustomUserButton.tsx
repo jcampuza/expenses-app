@@ -1,7 +1,7 @@
 import { Show } from "solid-js";
 import { Settings, LogOut } from "lucide";
 import { useNavigate } from "@solidjs/router";
-import { useAuth, useUser } from "@/lib/clerk";
+import { useAuth, useUser } from "@/lib/auth";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import {
   DropdownMenu,
@@ -53,7 +53,7 @@ export function CustomUserButton() {
                     {current().fullName || "User"}
                   </p>
                   <p class="text-xs leading-none text-muted-foreground">
-                    {current().primaryEmailAddress?.emailAddress}
+                    {current().email}
                   </p>
                 </div>
               </DropdownMenuLabel>

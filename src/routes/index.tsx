@@ -16,7 +16,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
-import { SignInButton } from "@/lib/clerk";
+import { SignInButton } from "@/lib/auth";
 import { usePersistUser } from "@/lib/persist-user";
 import { Globe, ReceiptText, ShieldCheck, Users2, Wallet, Zap } from "lucide";
 import { PublicLayout } from "@/components/PublicLayout";
@@ -88,7 +88,7 @@ export default function PublicHome() {
               </p>
 
               <div class="flex flex-col items-center gap-3 sm:flex-row">
-                <SignInButton mode="modal">
+                <SignInButton>
                   <Button size="lg">Get started free</Button>
                 </SignInButton>
                 <a
@@ -326,7 +326,7 @@ export default function PublicHome() {
               Get started in minutes and keep everyone on the same page.
             </p>
             <div class="mt-6 flex items-center justify-center gap-4">
-              <SignInButton mode="modal">
+              <SignInButton>
                 <Button size="lg">Start now</Button>
               </SignInButton>
               <a
