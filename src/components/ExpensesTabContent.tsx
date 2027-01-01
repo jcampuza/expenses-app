@@ -207,7 +207,10 @@ function ExpenseSearchResults(props: {
             const indexing = () => result().indexing;
             const hasItems = () => result().page.length > 0;
             const queryPending = () => isPending(() => results());
-            const busy = () => props.filterPending || queryPending();
+            const busy = () =>
+              props.filterPending ||
+              queryPending() ||
+              result().ledgerVersion !== summaryResult().ledgerVersion;
             const canPrevious = () => !busy() && props.canPrevious;
             const canNext = () =>
               !busy() &&

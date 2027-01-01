@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import { findConnectionBetweenUsers, markLedgerChanged } from "./ledger";
 import { calculateExpenseAmounts } from "../shared/expenseAmounts";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type QueryCtx } from "./_generated/server";
@@ -154,6 +155,7 @@ export const backfill = internalMutation({
           .take(batchSize + 1);
     const batch = rows.slice(0, batchSize);
     const invalid: Id<"expenses">[] = [];
+    const touched = new Set<string>();
     for (const expense of batch) {
       if (!expense) throw new Error("Missing expense");
       // Quarantine must remove every stale participant link, including the
@@ -177,6 +179,16 @@ export const backfill = internalMutation({
         continue;
       }
       if (!dryRun) {
+        const key = participantKey(a.userId, b.userId);
+        if (!touched.has(key)) {
+          const connection = await findConnectionBetweenUsers(
+            ctx,
+            a.userId,
+            b.userId,
+          );
+          if (connection) await markLedgerChanged(ctx, connection);
+          touched.add(key);
+        }
         await ctx.db.patch("user_expenses", a._id, { otherUserId: b.userId });
         await ctx.db.patch("user_expenses", b._id, { otherUserId: a.userId });
         await ctx.db.patch(

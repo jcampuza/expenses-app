@@ -144,29 +144,6 @@ export async function pairBalance(
   return sumBalances(mine.map((row) => row.amountPaid - row.amountOwed));
 }
 
-export async function findConnectionBetweenUsers(
-  convex: QueryCtx,
-  userIdA: Id<"users">,
-  userIdB: Id<"users">,
-) {
-  const [forward, reverse] = await Promise.all([
-    convex.db
-      .query("user_connections")
-      .withIndex("by_inviter_and_invitee", (q) =>
-        q.eq("inviterUserId", userIdA).eq("inviteeUserId", userIdB),
-      )
-      .unique(),
-    convex.db
-      .query("user_connections")
-      .withIndex("by_inviter_and_invitee", (q) =>
-        q.eq("inviterUserId", userIdB).eq("inviteeUserId", userIdA),
-      )
-      .unique(),
-  ]);
-
-  return forward ?? reverse;
-}
-
 export async function getUsersSharedExpenses(
   convex: QueryCtx,
   { userIdA, userIdB }: GetUsersSharedExpensesArgs,

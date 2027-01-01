@@ -193,7 +193,11 @@ test("indexing shows progress and disables paging", async ({ page }) => {
 });
 
 test("search errors can retry from the first page", async ({ page }) => {
-  await page.goto("/tests/browser/index.html?paged&searchError=1");
+  await button(page, /Next/i).click();
+  await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("fixture:fail-search")),
+  );
   await expect(page.getByRole("alert")).toContainText(
     /Couldn't load expenses/i,
   );
@@ -204,6 +208,21 @@ test("search errors can retry from the first page", async ({ page }) => {
   await expect(card(page, 1)).toBeVisible();
   await expect(button(page, /Next/i)).toBeEnabled();
   await expectSearch(page, FIRST_PAGE);
+});
+
+test("a draft survives a remote insertion while on page two", async ({
+  page,
+}) => {
+  await button(page, /Next/i).click();
+  await card(page, PAGE_SIZE + 1).click();
+  const dialog = page.getByRole("dialog", { name: "Edit Expense" });
+  const name = dialog.getByLabel("Name", { exact: true });
+  await name.fill("Unsaved changes");
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("fixture:remote-insert")),
+  );
+  await expect.poll(() => lastSearch(page)).toMatchObject(FIRST_PAGE);
+  await expect(name).toHaveValue("Unsaved changes");
 });
 
 test("another participant changing the ledger invalidates old page boundaries", async ({

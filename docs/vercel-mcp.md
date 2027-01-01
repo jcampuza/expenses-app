@@ -42,9 +42,9 @@ permissions without independent, per-grant authorization.
 
 ## Reproduce a deployment
 
-- Run `bun run check` and `bun run test`. To deploy the backend, use
-  `bunx convex deploy --env-file <private-file>` with a deploy key scoped
-  to `dev/vercel-mcp`. Verify the target against `mcpTrialUrl`.
+- Run `bun run check` and `bun run test`. Upgrade the gateway first: it
+  accepts numeric balances from the old backend and null balances for
+  unavailable ledgers from the new backend. The old gateway rejects nulls.
 - Configure the gateway client secret as a sensitive variable on the
   dedicated staging Vercel project's production target. This target provides
   the stable staging hostname. Never set the secret on the web application.
@@ -52,8 +52,13 @@ permissions without independent, per-grant authorization.
   function, its dependencies and rewrites. Change into that directory before
   running `vercel link --project expensemate-mcp-staging` and `vercel deploy
   --prod`. Running from the repository root selects the web app build.
-- Verify `/.well-known/oauth-protected-resource/mcp` on the staging host,
-  then repeat the client checks. Remove the temporary directory afterward.
+- Verify `/.well-known/oauth-protected-resource/mcp` and `get_balance` on the
+  staging host. Remove the temporary directory afterward.
+- Then use `bunx convex deploy --env-file <private-file>` with a deploy key
+  scoped to `dev/vercel-mcp`. Verify the target against `mcpTrialUrl` with
+  `--dry-run` first. Follow the [expense migration](architecture.md#expense-index-rollout)
+  on that **isolated deployment**, substituting its deployment name for the
+  production target. Repeat the client checks and keep the compatible gateway.
 
 Before production: test the intended ChatGPT/Claude clients and device flows,
 add rate limits, bound the balance scans, implement user-facing grant

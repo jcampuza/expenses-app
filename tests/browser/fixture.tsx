@@ -159,7 +159,13 @@ type SearchArgs = {
 
 function searchSharedExpenses(args: SearchArgs) {
   if (indexing)
-    return { page: [], isDone: true, continueCursor: "", indexing: true };
+    return {
+      page: [],
+      isDone: true,
+      continueCursor: "",
+      indexing: true,
+      ledgerVersion,
+    };
   const search = (args.search ?? "").trim().toLowerCase();
   const payer = args.payer ?? "all";
   const items = sharedItems.filter((item) => {
@@ -179,6 +185,7 @@ function searchSharedExpenses(args: SearchArgs) {
     isDone: offset + page.length >= items.length,
     continueCursor: String(offset + page.length),
     indexing: false,
+    ledgerVersion,
   };
 }
 
@@ -320,6 +327,11 @@ window.addEventListener("fixture:remote-insert", () => {
 
 window.addEventListener("fixture:hold-search", () => {
   searchHold = true;
+});
+
+window.addEventListener("fixture:fail-search", () => {
+  searchError = true;
+  notify("expenses:searchSharedExpenses");
 });
 
 window.addEventListener("fixture:resolve-search", () => {

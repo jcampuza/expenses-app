@@ -1,17 +1,12 @@
-import {
-  query,
-  mutation,
-  type QueryCtx,
-  type MutationCtx,
-} from "./_generated/server";
+import { query, mutation, type QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
 import { Doc, Id } from "./_generated/dataModel";
 import {
   assertUsersConnection,
   getUsersSharedExpenses,
   pairBalance,
-  findConnectionBetweenUsers,
 } from "./queries";
+import { findConnectionBetweenUsers, markLedgerChanged } from "./ledger";
 import { getMeDocument, getExpensesByUserId } from "./helpers";
 import { paginationOptsValidator } from "convex/server";
 import { calculateExpenseAmounts } from "../shared/expenseAmounts";
@@ -97,11 +92,12 @@ export const searchSharedExpenses = query({
     paginationOpts: paginationOptsValidator,
   },
   handler: async (ctx, { connectionId, search, payer, paginationOpts }) => {
-    const { userId, otherUserId } = await requireParticipants(
+    const { userId, otherUserId, connection } = await requireParticipants(
       ctx,
       connectionId,
     );
     const { cursor, numItems } = paginationOpts;
+    const ledgerVersion = connection.ledgerVersion ?? 0;
     if (
       !Number.isInteger(numItems) ||
       numItems < 1 ||
@@ -119,7 +115,13 @@ export const searchSharedExpenses = query({
       .slice(0, 16)
       .map((term) => Array.from(term).slice(0, 32).join(""));
     if (indexing || (search.trim() && !terms.length))
-      return { page: [], isDone: true, continueCursor: "", indexing };
+      return {
+        page: [],
+        isDone: true,
+        continueCursor: "",
+        indexing,
+        ledgerVersion,
+      };
     const expenses = ctx.db.query("expenses");
     const query = terms.length
       ? expenses.withSearchIndex("search_expenses", (q) => {
@@ -168,7 +170,7 @@ export const searchSharedExpenses = query({
         };
       }),
     );
-    return { ...result, page, indexing };
+    return { ...result, page, indexing, ledgerVersion };
   },
 });
 
@@ -198,15 +200,6 @@ export const getSharedExpenses = query({
     };
   },
 });
-
-function markLedgerChanged(
-  ctx: MutationCtx,
-  connection: Doc<"user_connections">,
-) {
-  return ctx.db.patch("user_connections", connection._id, {
-    ledgerVersion: (connection.ledgerVersion ?? 0) + 1,
-  });
-}
 
 // Amounts in input currency are converted once. A metadata-only edit must
 // preserve the historical rate, including when the form resends the amount.

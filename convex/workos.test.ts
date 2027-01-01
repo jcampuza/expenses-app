@@ -357,7 +357,15 @@ test("legacy indexing is gated, resumable and preserves the ledger", async () =>
   expect(
     await t.mutation(internal.expenseIndex.backfill, { dryRun: false }),
   ).toEqual({ count: 0, more: false, invalid: [] });
-  expect(await dataState(t)).toEqual(before);
+  const after = await dataState(t);
+  expect(after.expenses).toEqual(before.expenses);
+  expect(after.shares).toEqual(before.shares);
+  expect(after.connections).toEqual(
+    before.connections.map((row) => ({
+      ...row,
+      ledgerVersion: (row.ledgerVersion ?? 0) + 1,
+    })),
+  );
   expect((await search()).page.map((item) => item.expense._id)).toEqual([
     dinnerId,
   ]);

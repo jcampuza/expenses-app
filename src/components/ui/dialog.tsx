@@ -95,7 +95,7 @@ export function DialogContent(props: ParentProps<{ class?: string }>) {
         onDismiss={() => dialog.setOpen(false)}
         dismissOnBackdrop
         class={cn(
-          "inset-0 h-dvh max-h-dvh w-screen max-w-none rounded-none p-4 sm:h-fit sm:max-h-[85dvh] sm:w-full sm:max-w-lg sm:rounded-lg sm:p-6",
+          "inset-0 h-dvh max-h-dvh w-screen max-w-none overflow-y-auto rounded-none p-4 sm:h-fit sm:max-h-[85dvh] sm:w-full sm:max-w-lg sm:rounded-lg sm:p-6",
           props.class,
         )}
       >

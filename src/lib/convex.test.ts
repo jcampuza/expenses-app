@@ -28,7 +28,7 @@ type QueryRef = FunctionReference<"query">;
 type MutationRef = FunctionReference<"mutation">;
 type ActionRef = FunctionReference<"action">;
 
-const listQuery = api.connections.getConnectedUsers as QueryRef;
+const listQuery = api.exchangeRates.getSupportedCurrencies as QueryRef;
 const otherQuery = api.user.getCurrentUserAuthenticated as QueryRef;
 const saveMutation = { name: "save" } as unknown as MutationRef;
 const runAction = { name: "run" } as unknown as ActionRef;
@@ -358,48 +358,52 @@ describe("createQueryStream", () => {
     await second.return?.();
   });
 
-  it("does not replay getSharedSummary after unsubscribe", async () => {
-    const client = new FakeConvexClient();
-    client.dropStoreOnUnsubscribe = true;
-    const summaryQuery = api.expenses.getSharedSummary as QueryRef;
-    const args = { connectionId: "connection-1" };
-    const first = createQueryStream(
-      client as unknown as ConvexClient,
-      summaryQuery,
-      args,
-    )[Symbol.asyncIterator]();
-    client.push(summaryQuery, args, {
-      user: { _id: "user-1", name: "Revoked user" },
-      totalBalance: 42,
-    });
-    expect((await first.next()).value).toEqual({
-      user: { _id: "user-1", name: "Revoked user" },
-      totalBalance: 42,
-    });
-    await first.return?.();
+  for (const summaryQuery of [
+    api.expenses.getSharedSummary,
+    api.connections.getConnectedUsers,
+    api.connections.getConnectedUsersForSettings,
+  ] as QueryRef[])
+    it(`does not retain an extra snapshot of ${getFunctionName(summaryQuery)} after Convex drops it`, async () => {
+      const client = new FakeConvexClient();
+      client.dropStoreOnUnsubscribe = true;
+      const args = { connectionId: "connection-1" };
+      const first = createQueryStream(
+        client as unknown as ConvexClient,
+        summaryQuery,
+        args,
+      )[Symbol.asyncIterator]();
+      client.push(summaryQuery, args, {
+        user: { _id: "user-1", name: "Revoked user" },
+        totalBalance: 42,
+      });
+      expect((await first.next()).value).toEqual({
+        user: { _id: "user-1", name: "Revoked user" },
+        totalBalance: 42,
+      });
+      await first.return?.();
 
-    const second = createQueryStream(
-      client as unknown as ConvexClient,
-      summaryQuery,
-      args,
-    )[Symbol.asyncIterator]();
-    let resolved = false;
-    const pending = second.next().then((result) => {
-      resolved = true;
-      return result;
+      const second = createQueryStream(
+        client as unknown as ConvexClient,
+        summaryQuery,
+        args,
+      )[Symbol.asyncIterator]();
+      let resolved = false;
+      const pending = second.next().then((result) => {
+        resolved = true;
+        return result;
+      });
+      await tick();
+      expect(resolved).toBe(false);
+      client.push(summaryQuery, args, {
+        user: { _id: "user-1", name: "Current user" },
+        totalBalance: 7,
+      });
+      expect((await pending).value).toEqual({
+        user: { _id: "user-1", name: "Current user" },
+        totalBalance: 7,
+      });
+      await second.return?.();
     });
-    await tick();
-    expect(resolved).toBe(false);
-    client.push(summaryQuery, args, {
-      user: { _id: "user-1", name: "Current user" },
-      totalBalance: 7,
-    });
-    expect((await pending).value).toEqual({
-      user: { _id: "user-1", name: "Current user" },
-      totalBalance: 7,
-    });
-    await second.return?.();
-  });
 });
 
 describe("createQuery", () => {

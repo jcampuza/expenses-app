@@ -122,8 +122,12 @@ const querySnapshots = new WeakMap<ConvexClient, Map<string, unknown>>();
 // Non-paginated queries with distinct args can otherwise grow this cache without bound.
 const MAX_SNAPSHOTS_PER_CLIENT = 100;
 
-// Sensitive connection data must come from a live subscription, never an old snapshot.
-const UNCACHED_QUERY_NAMES = new Set(["expenses:getSharedSummary"]);
+// Don't extend the lifetime of connection data beyond Convex's own local results.
+const UNCACHED_QUERY_NAMES = new Set([
+  "expenses:getSharedSummary",
+  "connections:getConnectedUsers",
+  "connections:getConnectedUsersForSettings",
+]);
 
 function queryCacheKey(
   query: FunctionReference<"query">,

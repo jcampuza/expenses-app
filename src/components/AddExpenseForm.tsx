@@ -83,7 +83,10 @@ export function AddExpenseForm(props: {
 
   const handleSubmit = (event: SubmitEvent) => {
     event.preventDefault();
-    if (currenciesPending()) return;
+    if (currenciesPending()) {
+      alert("Currencies are still loading. Please try again shortly.");
+      return;
+    }
     const form = event.currentTarget as HTMLFormElement;
     const formData = Object.fromEntries(new FormData(form).entries());
     const name = formData["expense-name"];
@@ -212,7 +215,12 @@ export function AddExpenseForm(props: {
             name="expense-currency"
             required
             value={selectedCurrency()}
-            onChange={(event) => setSelectedCurrency(event.currentTarget.value)}
+            onChange={(event) => {
+              const next = event.currentTarget.value;
+              if (!props.isNewExpense && next !== selectedCurrency())
+                setTotalCost("");
+              setSelectedCurrency(next);
+            }}
           >
             <For each={currencies().map(({ currency }) => currency)}>
               {(currency) => (
@@ -296,9 +304,8 @@ export function AddExpenseForm(props: {
       <Show when={!props.isNewExpense && selectedCurrency() !== "USD"}>
         <div class="mt-4 rounded-md border border-blue-500/20 bg-blue-500/10 p-3">
           <div class="text-sm text-blue-600">
-            <strong>Note:</strong> When editing this expense, we'll use the
-            latest exchange rate, not necessarily the exchange rate from when
-            the expense was originally added.
+            The original exchange rate is preserved when the amount and currency
+            stay the same. Changing either uses the latest rate.
           </div>
         </div>
       </Show>

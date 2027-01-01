@@ -6,7 +6,7 @@ import {
 } from "./_generated/server";
 import { v } from "convex/values";
 import { getMeDocument } from "./helpers";
-import { findConnectionBetweenUsers } from "./queries";
+import { findConnectionBetweenUsers } from "./ledger";
 
 function generateInvitationToken() {
   const bytes = new Uint8Array(32);
