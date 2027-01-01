@@ -30,7 +30,20 @@ export async function createServerSession(
   if (callback) clearAuthCallback();
   const channel = new BroadcastChannel("expensemate-session");
   function update(value: Session | null) {
+    const previous = current;
     current = value;
+    // Convex requests a fresh token on auth setup. Publishing token-only
+    // rotations as new sign-ins can restart setup on every response.
+    if (
+      previous &&
+      value &&
+      previous.sessionId === value.sessionId &&
+      previous.user?.id === value.user?.id &&
+      previous.user?.email === value.user?.email &&
+      previous.user?.fullName === value.user?.fullName &&
+      previous.user?.imageUrl === value.user?.imageUrl
+    )
+      return;
     onState({ sessionId: value?.sessionId ?? null, user: value?.user ?? null });
   }
   async function load(force: boolean) {
