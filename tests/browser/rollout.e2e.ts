@@ -22,15 +22,17 @@ test("a restored account needs confirmation and switching mode unmounts the ledg
       }`,
     }),
   );
-  await page.route("**/src/lib/workos.ts", (route) =>
-    route.fulfill({
-      contentType: "application/javascript",
-      body: `export function createWorkOSClient(id, onState) {
-      onState({sessionId:"restored",user:{email:"test@example.com"}});
-      return {dispose(){}};
-    }`,
-    }),
-  );
+  await page.route("**/api/auth?action=session", (route) => {
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().headers()["x-expensemate"]).toBe("1");
+    return route.fulfill({
+      json: {
+        sessionId: "restored",
+        user: { email: "test@example.com" },
+        accessToken: "short-lived",
+      },
+    });
+  });
   await page.goto("/tests/browser/rollout.html?auth=workos");
   const ledger = page.getByText("Ledger mounted");
   await expect(page.getByText(/Continue as test@example.com/)).toBeVisible();

@@ -25,6 +25,7 @@
     "@solidjs/router": "2.0.1",
     "@solidjs/web": "2.0.5",
     "@workos-inc/authkit-js": "0.20.5",
+    "@workos-inc/node": "^12.6.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "convex": "1.51.2",

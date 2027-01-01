@@ -67,14 +67,14 @@ export function AuthProvider(props: ParentProps) {
 
       try {
         let nextClient: AuthClient;
-        if (workosClientId) {
+        if (workosClientId && !previewClientId && convexUrl !== rehearsalUrl) {
+          const { createServerSession } = await import("./server-session");
+          if (disposed || reloadRequired()) return;
+          nextClient = await createServerSession(onState);
+        } else if (workosClientId) {
           const { createWorkOSClient } = await import("./workos");
           if (disposed || reloadRequired()) return;
-          nextClient = await createWorkOSClient(
-            workosClientId,
-            onState,
-            !!previewClientId || convexUrl === rehearsalUrl,
-          );
+          nextClient = await createWorkOSClient(workosClientId, onState, true);
         } else {
           const { createClerkClient } = await import("./clerk");
           if (disposed || reloadRequired()) return;

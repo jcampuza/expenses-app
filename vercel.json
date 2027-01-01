@@ -8,7 +8,7 @@
   ],
   "rewrites": [
     {
-      "source": "/:path((?!.*\\.(?:php|phtml|asp|aspx|jsp|cgi|pl|sh|sql|bak|old|env|ini|yml|yaml|xml|toml|log|zip|tar|gz)$).*)",
+      "source": "/:path((?!api/|.*\\.(?:php|phtml|asp|aspx|jsp|cgi|pl|sh|sql|bak|old|env|ini|yml|yaml|xml|toml|log|zip|tar|gz)$).*)",
       "destination": "/index.html"
     }
   ],
