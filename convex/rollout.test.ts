@@ -196,6 +196,30 @@ test("production and rehearsal trust distinct WorkOS issuers and default to Cler
   }
 });
 
+test("production pilot accepts only the linked production issuer", async () => {
+  vi.stubEnv("CONVEX_CLOUD_URL", productionUrl);
+  const t = makeTest();
+  const { a, links } = await seed(t);
+  const issuer = workosIssuer(dualClientId(productionUrl)!);
+  const productionLinks = links.map((link) => ({
+    ...link,
+    workosTokenIdentifier: link.workosTokenIdentifier.replace(workos, issuer),
+  }));
+  await setRollout(t, "clerk", true, [], productionUrl);
+  await expect(migrate(t, true, links, productionUrl)).rejects.toThrow();
+  await migrate(t, true, productionLinks, productionUrl);
+  await setRollout(t, "pilot", true, [a], productionUrl);
+  const lookup = (origin: string) =>
+    as(t, `${origin}|user_workos_a`, "alice@example.com", "Alice").query(
+      api.user.getCurrentUserForPersistence,
+      {},
+    );
+  expect(await lookup(workos)).toBeNull();
+  expect((await lookup(issuer))?._id).toBe(a);
+  await setRollout(t, "clerk", true, [], productionUrl);
+  expect(await lookup(issuer)).toBeNull();
+});
+
 test("migrates and cuts over an existing ledger to WorkOS, then rolls back to Clerk", async () => {
   const t = makeTest();
   const { aliceClerk, bobClerk, a, b, connectionId, links } = await seed(t);
