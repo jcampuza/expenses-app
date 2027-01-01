@@ -3,6 +3,7 @@ import { convexTest } from "convex-test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   dualClientId,
+  productionUrl,
   rehearsalUrl,
   workosIssuer,
 } from "../shared/workos-preview";
@@ -161,9 +162,15 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-test("only the rehearsal deployment trusts both issuers and accepts rollout controls", async () => {
+test("production and rehearsal trust distinct WorkOS issuers and default to Clerk", async () => {
   const t = makeTest();
-  for (const url of [rehearsalUrl, `${rehearsalUrl}.invalid`]) {
+  expect(dualClientId(productionUrl)).not.toBe(dualClientId(rehearsalUrl));
+  for (const url of [
+    rehearsalUrl,
+    productionUrl,
+    `${productionUrl}.invalid`,
+    `${rehearsalUrl}.invalid`,
+  ]) {
     vi.stubEnv("CONVEX_CLOUD_URL", url);
     vi.resetModules();
     const { default: config } = await import("./auth.config");
@@ -171,9 +178,10 @@ test("only the rehearsal deployment trusts both issuers and accepts rollout cont
       domain: clerkIssuer,
       applicationID: "convex",
     });
-    if (url === rehearsalUrl) {
+    if (url === rehearsalUrl || url === productionUrl) {
       expect(config.providers[1]).toMatchObject({
-        issuer: workos,
+        issuer: workosIssuer(dualClientId(url)!),
+        jwks: `https://api.workos.com/sso/jwks/${dualClientId(url)}`,
         algorithm: "RS256",
       });
       expect(await t.query(api.rollout.current, {})).toEqual({

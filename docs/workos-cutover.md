@@ -1,8 +1,8 @@
 # ExpenseMate: Clerk → WorkOS production cutover
 
-**Status: production settings saved; cutover pending.** [Draft PR #45](https://github.com/jcampuza/expenses-app/pull/45) remains a staging experiment. Keep production on Clerk until the readiness checks below pass.
+**Compatibility release:** [PR #45](https://github.com/jcampuza/expenses-app/pull/45) defaults to Clerk. Check `rollout:current` on the target deployment for the live mode and maintenance status.
 
-**Order:** deploy compatibility with Clerk still active → link production identities → test a small group → switch sign-in → retire Clerk in a later release. No expense import is needed. The runtime switch is implemented for an isolated rehearsal only.
+**Order:** deploy compatibility with Clerk still active → link production identities → test a small group → switch sign-in → retire Clerk in a later release. No expense import is needed. Only the exact production and rehearsal URLs accept rollout controls, with separate WorkOS clients.
 
 | Stage                 | Sign-in shown                                | Which identities can access existing data?                                         | Safe way back                               |
 | --------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------- |

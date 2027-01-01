@@ -6,9 +6,10 @@ export function workosPreviewClientId(convexUrl: string) {
     : null;
 }
 
-// Only this disposable backend may trust both development issuers.
+export const productionUrl = "https://dutiful-elk-562.convex.cloud";
 export const rehearsalUrl = "https://lovely-donkey-910.convex.cloud";
 export function dualClientId(convexUrl: string) {
+  if (convexUrl === productionUrl) return "client_01MB9BD33SFB1CR4S0BW8KVHNV";
   return convexUrl === rehearsalUrl ? stagingClientId : null;
 }
 
