@@ -4,6 +4,7 @@ import {
   createSignal,
   Errored,
   For,
+  isPending,
   Loading,
   onSettled,
   Repeat,
@@ -172,8 +173,10 @@ function ExpenseSearchResults(props: {
   cursor: string | null;
   pageNumber: number;
   canPrevious: boolean;
+  filterPending: boolean;
   onPrevious: () => void;
   onNext: (continueCursor: string) => void;
+  onFirst: () => void;
 }) {
   const summary = createQuery(api.expenses.getSharedSummary, () => ({
     connectionId: props.connectionId,
@@ -203,24 +206,39 @@ function ExpenseSearchResults(props: {
           {(result) => {
             const indexing = () => result().indexing;
             const hasItems = () => result().page.length > 0;
+            const queryPending = () => isPending(() => results());
             const canNext = () =>
+              !props.filterPending &&
+              !queryPending() &&
               !result().isDone &&
               !indexing() &&
               result().continueCursor.length > 0 &&
               result().continueCursor !== props.cursor;
+            const emptyMessage = () =>
+              indexing()
+                ? "Indexing expenses. Results will appear automatically."
+                : props.pageNumber > 1
+                  ? "This page is empty. Return to the first page."
+                  : "No expenses match this view.";
 
             return (
               <>
                 <Show
                   when={hasItems()}
                   fallback={
-                    <div
-                      role="status"
-                      class="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground"
-                    >
-                      {indexing()
-                        ? "Indexing expenses. Results will appear automatically."
-                        : "No expenses match this view."}
+                    <div class="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground">
+                      <p role="status">{emptyMessage()}</p>
+                      <Show when={props.pageNumber > 1}>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          class="mt-3"
+                          onClick={() => props.onFirst()}
+                        >
+                          Return to first page
+                        </Button>
+                      </Show>
                     </div>
                   }
                 >
@@ -263,6 +281,7 @@ export function ConnectionExpenseList(props: {
   const [debouncedSearch, setDebouncedSearch] = createSignal("");
   const [payerFilter, setPayerFilter] = createSignal<PayerFilter>("all");
   const trimmedSearch = () => debouncedSearch().trim();
+  const filterPending = () => searchTerm().trim() !== trimmedSearch();
   const currentKey = createMemo(
     () => JSON.stringify([props.connectionId, trimmedSearch(), payerFilter()]),
     { name: "expenseQueryKey" },
@@ -341,6 +360,7 @@ export function ConnectionExpenseList(props: {
   };
 
   const handleNext = (continueCursor: string) => {
+    if (filterPending()) return;
     const stack = cursors();
     const current = stack[stack.length - 1] ?? null;
     if (!continueCursor || continueCursor === current) return;
@@ -348,6 +368,15 @@ export function ConnectionExpenseList(props: {
     setPagination({
       key: currentKey(),
       cursors: [...stack, continueCursor],
+    });
+  };
+
+  const handleFirst = () => {
+    if (cursors().length <= 1) return;
+    searchInput?.scrollIntoView({ block: "center" });
+    setPagination({
+      key: currentKey(),
+      cursors: FIRST_PAGE_CURSORS,
     });
   };
 
@@ -435,8 +464,10 @@ export function ConnectionExpenseList(props: {
             cursor={currentCursor()}
             pageNumber={cursors().length}
             canPrevious={cursors().length > 1}
+            filterPending={filterPending()}
             onPrevious={handlePrevious}
             onNext={handleNext}
+            onFirst={handleFirst}
           />
         </Loading>
       </Errored>

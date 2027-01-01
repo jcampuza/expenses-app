@@ -75,8 +75,11 @@ const defaultItems: SharedExpenseItem[] = [
   }),
 ];
 
-let sharedItems: SharedExpenseItem[] = params.has("paged")
-  ? Array.from({ length: PAGE_SIZE * 2 }, (_, index) => {
+const pagedCount = params.has("paged")
+  ? Number(params.get("paged")) || PAGE_SIZE * 2
+  : 0;
+let sharedItems: SharedExpenseItem[] = pagedCount
+  ? Array.from({ length: pagedCount }, (_, index) => {
       const number = index + 1;
       return makeItem(
         `expense-${number}`,
@@ -87,6 +90,7 @@ let sharedItems: SharedExpenseItem[] = params.has("paged")
   : defaultItems;
 
 let currenciesPending = params.has("pendingCurrencies");
+let searchHold = false;
 const supportedCurrencies = [
   { currency: "USD", rate: 1, date: "2026-09-01" },
   { currency: "MXN", rate: 15, date: "2026-09-01" },
@@ -155,7 +159,13 @@ const listeners = new Set<{
 }>();
 const client = {
   async mutation(mutation: FunctionReference<"mutation">, args: unknown) {
-    setLastMutation({ name: getFunctionName(mutation), args });
+    const name = getFunctionName(mutation);
+    setLastMutation({ name, args });
+    if (name === "expenses:deleteExpense") {
+      const { id } = args as { id?: string };
+      sharedItems = sharedItems.filter((item) => item.expense._id !== id);
+      notify();
+    }
     return null;
   },
   onUpdate(
@@ -170,8 +180,10 @@ const client = {
     }
     const listener = { name, args: storedArgs, callback };
     listeners.add(listener);
+    const held = () => searchHold && name === "expenses:searchSharedExpenses";
     return {
-      getCurrentValue: () => queryValue(name, storedArgs),
+      getCurrentValue: () =>
+        held() ? undefined : queryValue(name, storedArgs),
       unsubscribe: () => listeners.delete(listener),
     };
   },
@@ -180,6 +192,9 @@ const client = {
 function notify(name?: string) {
   for (const listener of listeners) {
     if (name && listener.name !== name) continue;
+    if (searchHold && listener.name === "expenses:searchSharedExpenses") {
+      continue;
+    }
     const value = queryValue(listener.name, listener.args);
     if (value !== undefined) listener.callback(clone(value));
   }
@@ -188,6 +203,15 @@ function notify(name?: string) {
 window.addEventListener("fixture:resolve-currencies", () => {
   currenciesPending = false;
   notify("exchangeRates:getSupportedCurrencies");
+});
+
+window.addEventListener("fixture:hold-search", () => {
+  searchHold = true;
+});
+
+window.addEventListener("fixture:resolve-search", () => {
+  searchHold = false;
+  notify("expenses:searchSharedExpenses");
 });
 
 // Deliver a fresh server-shaped object graph without touching the open form.

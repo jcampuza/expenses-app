@@ -64,6 +64,76 @@ test("search and payer reset paging", async ({ page }) => {
   await expect(card(page, 2)).toBeVisible();
 });
 
+test("pending search disables Next until the debounce applies", async ({
+  page,
+}) => {
+  await page.goto(`/tests/browser/index.html?paged=${PAGE_SIZE * 3}`);
+  await button(page, /Next/i).click();
+  await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
+  await expect(button(page, /Next/i)).toBeEnabled();
+  await page.clock.install();
+  const search = page.getByLabel("Search expenses");
+  await search.fill("Expense");
+  await expect(button(page, /Next/i)).toBeDisabled();
+  await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
+  await page.clock.fastForward(350);
+  await page.clock.resume();
+  await expect(card(page, 1)).toBeVisible();
+  await expect(card(page, PAGE_SIZE + 1)).toHaveCount(0);
+  await expectSearch(page, {
+    ...FIRST_PAGE,
+    search: "Expense",
+  });
+  await expect(button(page, /Next/i)).toBeEnabled();
+  await button(page, /Next/i).click();
+  await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
+});
+
+test("pending filter query disables Next until results land", async ({
+  page,
+}) => {
+  await expect(button(page, /Next/i)).toBeEnabled();
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("fixture:hold-search")),
+  );
+  await button(page, /^You paid$/i).click();
+  await expectSearch(page, { ...FIRST_PAGE, payer: "mine" });
+  await expect(button(page, /Next/i)).toBeDisabled();
+  await expect(card(page, 2)).toBeVisible();
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("fixture:resolve-search")),
+  );
+  await expect(card(page, 1)).toBeVisible();
+  await expect(card(page, 2)).toHaveCount(0);
+  await expect(button(page, /Next/i)).toBeDisabled();
+});
+
+test("an emptied later page can return to the first page", async ({ page }) => {
+  await page.goto(`/tests/browser/index.html?paged=${PAGE_SIZE + 1}`);
+  await expect(card(page, 1)).toBeVisible();
+  await button(page, /Next/i).click();
+  await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
+  await expect(button(page, /Previous/i)).toBeEnabled();
+  page.once("dialog", (dialog) => {
+    void dialog.accept();
+  });
+  await card(page, PAGE_SIZE + 1).click();
+  const dialog = page.getByRole("dialog", { name: "Edit Expense" });
+  await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(
+    page.getByRole("status").filter({ hasText: /This page is empty/i }),
+  ).toBeVisible();
+  await expect(card(page, PAGE_SIZE + 1)).toHaveCount(0);
+  await expect(button(page, /Next/i)).toBeDisabled();
+  await expect(button(page, /Previous/i)).toBeEnabled();
+  await button(page, /Return to first page/i).click();
+  await expect(card(page, 1)).toBeVisible();
+  await expect(card(page, PAGE_SIZE)).toBeVisible();
+  await expectSearch(page, FIRST_PAGE);
+  await expect(button(page, /Next/i)).toBeDisabled();
+});
+
 test("empty results keep balance unchanged", async ({ page }) => {
   await expect(balance(page)).toBeVisible();
   await button(page, /Next/i).click();
