@@ -1,5 +1,6 @@
 import { QueryCtx } from "./_generated/server";
 import { Doc, Id } from "./_generated/dataModel";
+import { publicExpense } from "./expenseIndex";
 
 type CheckUsersConnectionArgs = {
   connectionId: Id<"user_connections">;
@@ -183,7 +184,7 @@ export async function getUsersSharedExpenses(
 
   return {
     items: shared.map((item) => ({
-      expense: item.expense,
+      expense: publicExpense(item.expense),
       userAExpense: item.userAExpense,
       userBExpense: item.userBExpense,
       balance: item.userABalance, // How much userA is owed/owes for this expense

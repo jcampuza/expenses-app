@@ -167,7 +167,9 @@ export function createQueryStream<Query extends FunctionReference<"query">>(
   let closed = false;
   let failure: Error | undefined;
 
-  const cache = snapshotCache(client);
+  // A search can generate arbitrarily many distinct pages in one session.
+  // Only Convex's live subscription should retain those results.
+  const cache = "paginationOpts" in args ? undefined : snapshotCache(client);
   const cacheKey = queryCacheKey(query, args);
 
   const subscription = client.onUpdate(
@@ -176,7 +178,7 @@ export function createQueryStream<Query extends FunctionReference<"query">>(
     (value) => {
       if (closed) return;
       const next = value as FunctionReturnType<Query>;
-      cache.set(cacheKey, next);
+      cache?.set(cacheKey, next);
       if (pending) {
         const resolve = pending;
         pending = undefined;
@@ -202,9 +204,9 @@ export function createQueryStream<Query extends FunctionReference<"query">>(
   const current =
     liveValue !== undefined
       ? liveValue
-      : (cache.get(cacheKey) as FunctionReturnType<Query> | undefined);
+      : (cache?.get(cacheKey) as FunctionReturnType<Query> | undefined);
   if (current !== undefined) {
-    cache.set(cacheKey, current);
+    cache?.set(cacheKey, current);
     values.push(current as FunctionReturnType<Query>);
   }
 

@@ -151,7 +151,7 @@ Production uses `CONVEX_DEPLOY_KEY` scoped to **Production**; previews skip Conv
 
 `.github/workflows/build.yml` runs lint, typecheck, format check, tests, and build on pushes to `main` and pull requests. It does not deploy.
 
-The checked-in production Vercel command runs the frontend build with the production Convex URL, deploys the Convex functions after a successful build, and then lets Vercel publish the frontend. Preview builds skip Convex deploys. Keep `bun run build` as the frontend-only command for local builds and CI. Both expense forms require `expenses.getSharedExpenses` to return `user._id` alongside `user.name`; verify that field after deploying so frontend and backend versions stay compatible.
+The checked-in production Vercel command runs the frontend build with the production Convex URL, deploys the Convex functions after a successful build, and then lets Vercel publish the frontend. Preview builds skip Convex deploys. Keep `bun run build` as the frontend-only command for local builds and CI. Before the first release of server-side search, follow the [expense index rollout](docs/architecture.md#expense-index-rollout).
 
 ## Production Checklist
 

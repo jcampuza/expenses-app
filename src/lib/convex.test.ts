@@ -282,6 +282,24 @@ describe("createQueryStream", () => {
     await secondIterator.return?.();
   });
 
+  it("does not replay stale pages after leaving a paginated query", async () => {
+    const client = new FakeConvexClient();
+    client.dropStoreOnUnsubscribe = true;
+    const args = { paginationOpts: { numItems: 25, cursor: null } };
+    const open = () =>
+      createQueryStream(client as unknown as ConvexClient, listQuery, args)[
+        Symbol.asyncIterator
+      ]();
+    const first = open();
+    client.push(listQuery, args, { page: ["old"] });
+    await first.next();
+    await first.return?.();
+    const second = open();
+    client.push(listQuery, args, { page: ["new"] });
+    expect((await second.next()).value).toEqual({ page: ["new"] });
+    await second.return?.();
+  });
+
   it("unsubscribes when the stream is cancelled", async () => {
     const client = new FakeConvexClient();
     const stream = createQueryStream(

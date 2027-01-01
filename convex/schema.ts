@@ -15,7 +15,16 @@ export default defineSchema({
     exchangeRate: v.optional(v.number()),
     conversionDate: v.optional(v.string()),
     updatedAt: v.optional(v.string()),
-  }),
+    // Optional during backfill. Derived from the shares, name and category.
+    pairKey: v.optional(v.string()),
+    searchText: v.optional(v.string()),
+  })
+    .index("by_pair_date", ["pairKey", "date"])
+    .index("by_pair_payer_date", ["pairKey", "paidBy", "date"])
+    .searchIndex("search_expenses", {
+      searchField: "searchText",
+      filterFields: ["pairKey", "paidBy"],
+    }),
 
   exchange_rates: defineTable({
     currency: v.string(),

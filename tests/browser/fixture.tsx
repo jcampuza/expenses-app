@@ -6,6 +6,7 @@ import type { ConvexClient } from "convex/browser";
 import type { Id } from "../../convex/_generated/dataModel";
 import { ConvexProvider } from "@/lib/convex";
 import { CurrentUserProvider } from "@/lib/current-user";
+import { ConnectionsPageHeader } from "@/components/ConnectionPageHeader";
 import {
   AddExpenseDialogButton,
   ConnectionExpenseList,
@@ -27,59 +28,129 @@ import {
   AlertDialogAction,
 } from "@/components/ui/alert-dialog";
 import "@/styles/globals.css";
+import { expensePageSize as PAGE_SIZE } from "../../shared/expenseSearch";
 
 const params = new URLSearchParams(window.location.search);
-const data: Record<string, unknown> = {
-  "user:getCurrentUserAuthenticated": { _id: "me", name: "Me" },
-  "exchangeRates:getSupportedCurrencies": [
-    { currency: "USD", rate: 1, date: "2026-09-01" },
-    { currency: "MXN", rate: 15, date: "2026-09-01" },
-  ],
-  "expenses:getSharedExpenses": {
-    user: { _id: "other", name: "Other" },
-    totalBalance: 5,
-    items: [
-      {
-        expense: {
-          _id: "expense-1",
-          name: "Coffee",
-          totalCost: 10,
-          currency: "USD",
-          ...(params.has("mxn")
-            ? { originalCurrency: "MXN", originalTotalCost: 150 }
-            : {}),
-          date: "2026-09-01",
-          paidBy: "me",
-          category: "Coffee",
-        },
-        userAExpense: { userId: "me", amountOwed: 5 },
-        userBExpense: { userId: "other", amountOwed: 5 },
-        balance: 5,
-      },
-    ],
-  },
-};
-const [lastMutation, setLastMutation] = createSignal<unknown>(null);
+const me = params.get("user") === "other" ? "other" : "me";
+const other = me === "me" ? "other" : "me";
+const otherName = me === "me" ? "Other" : "Me";
+const BALANCE = 5;
+const totalBalance = me === "me" ? BALANCE : -BALANCE;
+
+function makeItem(
+  _id: string,
+  name: string,
+  paidBy: string,
+  extra: {
+    category?: string;
+    originalCurrency?: string;
+    originalTotalCost?: number;
+  } = {},
+) {
+  return {
+    expense: {
+      _id,
+      name,
+      totalCost: 10,
+      currency: "USD",
+      date: "2026-09-01",
+      paidBy,
+      category: "Food",
+      ...extra,
+    },
+    userAExpense: { userId: "me", amountOwed: BALANCE },
+    userBExpense: { userId: "other", amountOwed: BALANCE },
+    balance: totalBalance,
+  };
+}
+
+type SharedExpenseItem = ReturnType<typeof makeItem>;
+
+const defaultItems: SharedExpenseItem[] = [
+  makeItem("expense-1", "Coffee", "me", {
+    category: "Coffee",
+    ...(params.has("mxn")
+      ? { originalCurrency: "MXN", originalTotalCost: 150 }
+      : {}),
+  }),
+];
+
+let sharedItems: SharedExpenseItem[] = params.has("paged")
+  ? Array.from({ length: PAGE_SIZE * 2 }, (_, index) => {
+      const number = index + 1;
+      return makeItem(
+        `expense-${number}`,
+        `Expense ${String(number).padStart(2, "0")}`,
+        number <= PAGE_SIZE && number % 2 === 1 ? "me" : "other",
+      );
+    })
+  : defaultItems;
+
 let currenciesPending = params.has("pendingCurrencies");
-if (params.get("user") === "other") {
-  data["user:getCurrentUserAuthenticated"] = { _id: "other", name: "Other" };
-  const shared = data["expenses:getSharedExpenses"] as {
-    user: { _id: string; name: string };
-    totalBalance: number;
-    items: { balance: number }[];
-  };
-  shared.user = { _id: "me", name: "Me" };
-  shared.totalBalance = -5;
-  shared.items[0]!.balance = -5;
+const supportedCurrencies = [
+  { currency: "USD", rate: 1, date: "2026-09-01" },
+  { currency: "MXN", rate: 15, date: "2026-09-01" },
+];
+const currentUser = { _id: me, name: me === "me" ? "Me" : "Other" };
+
+function clone<T>(value: T): T {
+  return structuredClone(value);
 }
-if (params.has("legacyUser")) {
-  const shared = data["expenses:getSharedExpenses"] as {
-    user: { _id?: string; name: string };
-  };
-  delete shared.user._id;
+
+function sharedSummary() {
+  const user: { _id?: string; name: string } = { _id: other, name: otherName };
+  if (params.has("legacyUser")) delete user._id;
+  return { user, totalBalance };
 }
+
+type SearchArgs = {
+  search?: string;
+  payer?: "all" | "mine" | "theirs";
+  paginationOpts?: { numItems?: number; cursor?: string | null };
+};
+
+function searchSharedExpenses(args: SearchArgs) {
+  const search = (args.search ?? "").trim().toLowerCase();
+  const payer = args.payer ?? "all";
+  const items = sharedItems.filter((item) => {
+    const paidByMe = item.expense.paidBy === me;
+    return (
+      (payer === "all" || (payer === "mine") === paidByMe) &&
+      `${item.expense.name} ${item.expense.category}`
+        .toLowerCase()
+        .includes(search)
+    );
+  });
+  const offset = Number(args.paginationOpts?.cursor ?? 0);
+  const size = args.paginationOpts?.numItems ?? PAGE_SIZE;
+  const page = items.slice(offset, offset + size);
+  return {
+    page,
+    isDone: offset + page.length >= items.length,
+    continueCursor: String(offset + page.length),
+  };
+}
+
+function queryValue(name: string, args: unknown) {
+  switch (name) {
+    case "user:getCurrentUserAuthenticated":
+      return clone(currentUser);
+    case "exchangeRates:getSupportedCurrencies":
+      return currenciesPending ? undefined : clone(supportedCurrencies);
+    case "expenses:getSharedSummary":
+      return clone(sharedSummary());
+    case "expenses:searchSharedExpenses":
+      return clone(searchSharedExpenses(args as SearchArgs));
+    case "expenses:getSharedExpenses":
+      return clone({ ...sharedSummary(), items: sharedItems });
+  }
+}
+
+const [lastMutation, setLastMutation] = createSignal<unknown>(null);
+const fixtureWindow = window as unknown as { __fixtureSearchArgs?: unknown };
 const listeners = new Set<{
   name: string;
+  args: unknown;
   callback: (value: unknown) => void;
 }>();
 const client = {
@@ -89,42 +160,44 @@ const client = {
   },
   onUpdate(
     query: FunctionReference<"query">,
-    _args: unknown,
+    args: unknown,
     callback: (value: unknown) => void,
   ) {
     const name = getFunctionName(query);
-    const listener = { name, callback };
+    const storedArgs = clone(args ?? {});
+    if (name === "expenses:searchSharedExpenses") {
+      fixtureWindow.__fixtureSearchArgs = storedArgs;
+    }
+    const listener = { name, args: storedArgs, callback };
     listeners.add(listener);
     return {
-      getCurrentValue: () =>
-        name === "exchangeRates:getSupportedCurrencies" && currenciesPending
-          ? undefined
-          : data[name],
+      getCurrentValue: () => queryValue(name, storedArgs),
       unsubscribe: () => listeners.delete(listener),
     };
   },
 } as unknown as ConvexClient;
 
+function notify(name?: string) {
+  for (const listener of listeners) {
+    if (name && listener.name !== name) continue;
+    const value = queryValue(listener.name, listener.args);
+    if (value !== undefined) listener.callback(clone(value));
+  }
+}
+
 window.addEventListener("fixture:resolve-currencies", () => {
   currenciesPending = false;
-  for (const listener of listeners) {
-    if (listener.name === "exchangeRates:getSupportedCurrencies") {
-      listener.callback(structuredClone(data[listener.name]));
-    }
-  }
+  notify("exchangeRates:getSupportedCurrencies");
 });
 
 // Deliver a fresh server-shaped object graph without touching the open form.
 window.addEventListener("fixture:refresh", () => {
-  const shared = structuredClone(data["expenses:getSharedExpenses"]) as {
-    items: { expense: { name: string } }[];
-  };
-  shared.items[0]!.expense.name = "Updated coffee";
-  data["expenses:getSharedExpenses"] = shared;
-  for (const listener of listeners) {
-    if (listener.name === "expenses:getSharedExpenses")
-      listener.callback(shared);
-  }
+  sharedItems = sharedItems.map((item, index) =>
+    index === 0
+      ? { ...item, expense: { ...item.expense, name: "Updated coffee" } }
+      : item,
+  );
+  notify();
 });
 
 function Fixture() {
@@ -168,6 +241,9 @@ function Fixture() {
       </AlertDialog>
       <ConvexProvider client={client}>
         <CurrentUserProvider>
+          <ConnectionsPageHeader
+            connectionId={"connection-1" as Id<"user_connections">}
+          />
           <div class="hidden md:block">
             <AddExpenseDialogButton
               connectionId={"connection-1" as Id<"user_connections">}

@@ -27,23 +27,23 @@ export function ConnectionsPageHeaderSkeleton() {
 export function ConnectionsPageHeader(props: {
   connectionId: Id<"user_connections">;
 }) {
-  const expensesQuery = createQuery(api.expenses.getSharedExpenses, () => ({
+  const summaryQuery = createQuery(api.expenses.getSharedSummary, () => ({
     connectionId: props.connectionId,
   }));
 
   return (
     <div>
-      <h1 class="text-2xl font-semibold">{expensesQuery()?.user.name}</h1>
+      <h1 class="text-2xl font-semibold">{summaryQuery()?.user.name}</h1>
       <p
         class={cn(
           "mb-4",
-          (expensesQuery()?.totalBalance ?? 0) > 0 && "text-success",
-          (expensesQuery()?.totalBalance ?? 0) < 0 && "text-destructive",
+          (summaryQuery()?.totalBalance ?? 0) > 0 && "text-success",
+          (summaryQuery()?.totalBalance ?? 0) < 0 && "text-destructive",
         )}
       >
         {getBalanceTitle(
-          expensesQuery()?.totalBalance ?? 0,
-          expensesQuery()?.user.name,
+          summaryQuery()?.totalBalance ?? 0,
+          summaryQuery()?.user.name,
         )}
       </p>
     </div>

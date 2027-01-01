@@ -16,7 +16,7 @@ ExpenseMate is a Vite single-page app built with Solid 2.0 and a Convex backend.
 
 `ConvexSessionProvider` owns one Convex client and component tree per WorkOS session ID. Token refreshes retain that tree. Logout or switching sessions closes the old client and disposes its snapshots and form state. Production uses sealed, rotating server session cookies; non-production uses AuthKit JS development mode with local storage and `/callback`. Query snapshot keys use Convex function names and serialized Convex values; a live `null` is authoritative.
 
-Expense lists key rows by expense ID. Search filtering and the Fuse index are memoized separately, and edit forms own their draft values so server updates cannot reset unsaved input. Dialogs use native `showModal()` for focus containment and background inertness.
+Expense lists key rows by expense ID. The browser subscribes to one Convex page and a separate full balance. Search input is debounced; changing the connection, payer or search resets the page. Edit forms own their draft values so server updates cannot reset unsaved input. Dialogs use native `showModal()` for focus containment and background inertness.
 
 Run `bun run test:browser` after `bunx playwright install chromium` to check modal accessibility and draft preservation against fresh query snapshots. The isolated fixture uses a fake Convex client and needs no authentication credentials; it is not part of the production route tree. CI runs these tests as well as unit tests, lint, typecheck, and build.
 
@@ -100,7 +100,21 @@ Notes:
   - Allows changing core fields and re-runs conversion if currency changes.
   - Patches the `expenses` row and updates `user_expenses` amounts.
 - `expenses.getMyExpenses`: Convenience query for the current user’s expenses.
-- `expenses.getSharedExpenses`: Lists shared items between the two connection users and computes a per-item balance plus a `totalBalance`.
+- `expenses.getSharedExpenses`: Compatibility endpoint for existing clients during the search migration.
+- `expenses.getSharedSummary`: Returns the other participant and the full balance. This still reads the participants' share rows, independently of pagination.
+- `expenses.searchSharedExpenses`: Validates membership, derives a sorted participant key, and verifies both shares on every returned expense. The app requests 25 rows; the API accepts 1–50. Only the current page is subscribed. Pass `continueCursor` back as `paginationOpts.cursor` until `isDone`. Cursors are specific to the query; concurrent edits can change page boundaries.
+- Browsing uses ISO date order (newest first) with a separate payer index. Search uses Convex relevance order across names and categories with the same participant and payer constraints. The final word matches prefixes. Convex can match any term and does not provide Fuse-style typo tolerance. Search input is capped at 100 characters and uses the first 16 terms. The text index has a 1,024-result scan limit; use ordinary date pagination for complete exports.
+
+### Expense index rollout
+
+Deploy the backend before switching the frontend. Existing clients can keep using the old query while the optional fields are populated. New inserts, edits and the internal backfill use `indexFields` inside their write transactions. Imports that bypass mutations must also populate these fields or run the backfill.
+
+```sh
+bunx convex run --deployment <target> expenseIndex:backfill '{"dryRun":true}'
+bunx convex run --deployment <target> expenseIndex:backfill '{"dryRun":false}'
+```
+
+The dry run validates the next batch only. Repeat the write until `more` is false, then verify `count: 0` with another dry run. Each batch processes up to 50 expenses missing `pairKey`; malformed shares or payers abort the batch for investigation. The new list shows an indexing message while any legacy expense remains. Verify counts and balances against the compatibility endpoint before publishing the frontend. Production requires this explicit migration before the normal Vercel cutover; preview deploys do not update Convex automatically.
 
 ### Exchange Rates
 

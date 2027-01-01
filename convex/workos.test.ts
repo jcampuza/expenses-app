@@ -321,6 +321,85 @@ test("never links accounts automatically by email", async () => {
   });
 });
 
+test("legacy indexing is gated, resumable and preserves the ledger", async () => {
+  const t = makeTest();
+  const { alice, connectionId, dinnerId } = await seed(t);
+  const before = await dataState(t);
+  await t.run(async (ctx) => {
+    await ctx.db.patch("expenses", dinnerId, {
+      pairKey: undefined,
+      searchText: undefined,
+    });
+  });
+  const search = () =>
+    alice.query(api.expenses.searchSharedExpenses, {
+      connectionId,
+      search: "dinn",
+      payer: "all",
+      paginationOpts: { cursor: null, numItems: 25 },
+    });
+  expect(
+    await t.mutation(internal.expenseIndex.backfill, { dryRun: true }),
+  ).toEqual({ count: 1, more: false });
+  expect(await search()).toMatchObject({ indexing: true, page: [] });
+  expect(
+    await t.mutation(internal.expenseIndex.backfill, { dryRun: false }),
+  ).toEqual({ count: 1, more: false });
+  expect(
+    await t.mutation(internal.expenseIndex.backfill, { dryRun: false }),
+  ).toEqual({ count: 0, more: false });
+  expect(await dataState(t)).toEqual(before);
+  expect((await search()).page.map((item) => item.expense._id)).toEqual([
+    dinnerId,
+  ]);
+});
+
+test("backfill resumes past a batch boundary and fails closed on invalid shares", async () => {
+  const t = makeTest();
+  const { a, b } = await seed(t);
+  const last = await t.run(async (ctx) => {
+    let missingShare: Id<"expenses"> | undefined;
+    for (let i = 0; i < 51; i++) {
+      const expenseId = await ctx.db.insert("expenses", {
+        name: "Legacy",
+        date: "2026-01-01",
+        currency: "USD",
+        totalCost: 10,
+        paidBy: a,
+      });
+      await ctx.db.insert("user_expenses", {
+        expenseId,
+        userId: a,
+        amountPaid: 10,
+        amountOwed: 5,
+      });
+      if (i === 50) missingShare = expenseId;
+      else
+        await ctx.db.insert("user_expenses", {
+          expenseId,
+          userId: b,
+          amountPaid: 0,
+          amountOwed: 5,
+        });
+    }
+    return missingShare!;
+  });
+  const run = () =>
+    t.mutation(internal.expenseIndex.backfill, { dryRun: false });
+  expect(await run()).toEqual({ count: 50, more: true });
+  await expect(run()).rejects.toThrow(/distinct participants/);
+  await t.run(async (ctx) => {
+    expect((await ctx.db.get("expenses", last))?.pairKey).toBeUndefined();
+    await ctx.db.insert("user_expenses", {
+      expenseId: last,
+      userId: b,
+      amountPaid: 0,
+      amountOwed: 5,
+    });
+  });
+  expect(await run()).toEqual({ count: 1, more: false });
+});
+
 test("keeps connection expense balances across both WorkOS users", async () => {
   const t = makeTest();
   const { alice, bob, a, b, connectionId } = await seed(t);

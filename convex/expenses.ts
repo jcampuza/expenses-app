@@ -1,8 +1,25 @@
 import { query, mutation, QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
 import { Doc, Id } from "./_generated/dataModel";
-import { assertUsersConnection, getUsersSharedExpenses } from "./queries";
+import {
+  assertUsersConnection,
+  getUsersSharedExpenses,
+  getUserExpenseRows,
+  sharedBalanceFromExpenseRows,
+} from "./queries";
 import { getMeDocument, getExpensesByUserId } from "./helpers";
+import { paginationOptsValidator } from "convex/server";
+import {
+  expenseSearchLimit,
+  maxExpensePageSize,
+} from "../shared/expenseSearch";
+import {
+  indexFields,
+  participantKey,
+  publicExpense,
+  sharesFor,
+  unindexed,
+} from "./expenseIndex";
 
 // Validator for updating an expense
 const updateExpenseValidator = v.object({
@@ -29,28 +46,121 @@ export const getMyExpenses = query({
   },
 });
 
-// Get shared expenses between the current user and another user
+async function requireParticipants(
+  ctx: QueryCtx,
+  connectionId: Id<"user_connections">,
+) {
+  const { _id: userId } = await getMeDocument(ctx);
+  const connection = await assertUsersConnection(ctx, { connectionId, userId });
+  const otherUserId =
+    connection.inviterUserId === userId
+      ? connection.inviteeUserId
+      : connection.inviterUserId;
+  return { userId, otherUserId };
+}
+
+// The header always uses the entire ledger, independent of search and page.
+export const getSharedSummary = query({
+  args: { connectionId: v.id("user_connections") },
+  handler: async (ctx, { connectionId }) => {
+    const { userId, otherUserId } = await requireParticipants(
+      ctx,
+      connectionId,
+    );
+    const [other, mine, theirs] = await Promise.all([
+      ctx.db.get("users", otherUserId),
+      getUserExpenseRows(ctx, userId),
+      getUserExpenseRows(ctx, otherUserId),
+    ]);
+    if (!other) throw new Error("Other user not found");
+    return {
+      user: { _id: other._id, name: other.name },
+      totalBalance: sharedBalanceFromExpenseRows(
+        mine,
+        new Set(theirs.map((row) => row.expenseId)),
+      ),
+    };
+  },
+});
+
+export const searchSharedExpenses = query({
+  args: {
+    connectionId: v.id("user_connections"),
+    search: v.string(),
+    payer: v.union(v.literal("mine"), v.literal("theirs"), v.literal("all")),
+    paginationOpts: paginationOptsValidator,
+  },
+  handler: async (ctx, { connectionId, search, payer, paginationOpts }) => {
+    const { userId, otherUserId } = await requireParticipants(
+      ctx,
+      connectionId,
+    );
+    const { cursor, numItems } = paginationOpts;
+    if (
+      !Number.isInteger(numItems) ||
+      numItems < 1 ||
+      numItems > maxExpensePageSize
+    )
+      throw new Error("Invalid page size");
+    if (search.length > expenseSearchLimit) throw new Error("Search too long");
+    const pairKey = participantKey(userId, otherUserId);
+    const paidBy =
+      payer === "mine" ? userId : payer === "theirs" ? otherUserId : undefined;
+    // Never show a partial history while the migration is running.
+    const indexing = !!(await unindexed(ctx).first());
+    // Mirror Convex's tokenizer and stay within its 16-term limit.
+    const terms = search.match(/[\p{L}\p{N}]+/gu) ?? [];
+    if (indexing || (search.trim() && !terms.length))
+      return { page: [], isDone: true, continueCursor: "", indexing };
+    const expenses = ctx.db.query("expenses");
+    const query = terms.length
+      ? expenses.withSearchIndex("search_expenses", (q) => {
+          const scoped = q
+            .search("searchText", terms.slice(0, 16).join(" "))
+            .eq("pairKey", pairKey);
+          return paidBy ? scoped.eq("paidBy", paidBy) : scoped;
+        })
+      : paidBy
+        ? expenses
+            .withIndex("by_pair_payer_date", (q) =>
+              q.eq("pairKey", pairKey).eq("paidBy", paidBy),
+            )
+            .order("desc")
+        : expenses
+            .withIndex("by_pair_date", (q) => q.eq("pairKey", pairKey))
+            .order("desc");
+    // Don't forward caller-controlled endCursor or read limits.
+    const result = await query.paginate({ cursor, numItems });
+    const page = await Promise.all(
+      result.page.map(async (expense) => {
+        const [a, b] = await sharesFor(ctx, expense._id);
+        const [userAExpense, userBExpense] =
+          a.userId === userId ? [a, b] : [b, a];
+        if (
+          userAExpense.userId !== userId ||
+          userBExpense.userId !== otherUserId
+        )
+          throw new Error("Expense does not belong to this connection");
+        return {
+          expense: publicExpense(expense),
+          userAExpense,
+          userBExpense,
+          balance: userAExpense.amountPaid - userAExpense.amountOwed,
+        };
+      }),
+    );
+    return { ...result, page, indexing };
+  },
+});
+
+// Retained for previously deployed clients during the migration.
 export const getSharedExpenses = query({
   args: { connectionId: v.id("user_connections") },
   handler: async (ctx, args) => {
-    const me = await getMeDocument(ctx);
-
-    const connection = await assertUsersConnection(ctx, {
-      connectionId: args.connectionId,
-      userId: me._id,
-    });
-
-    if (!connection) {
-      throw new Error("Users are not connected");
-    }
-
-    const otherUserId =
-      connection.inviteeUserId === me._id
-        ? connection.inviterUserId
-        : connection.inviteeUserId;
-
-    // 2. Get the other user's details
-
+    const { userId, otherUserId } = await requireParticipants(
+      ctx,
+      args.connectionId,
+    );
     const otherUser = await ctx.db.get("users", otherUserId);
 
     if (!otherUser) {
@@ -58,7 +168,7 @@ export const getSharedExpenses = query({
     }
 
     const sharedExpenses = await getUsersSharedExpenses(ctx, {
-      userIdA: me._id,
+      userIdA: userId,
       userIdB: otherUserId,
     });
 
@@ -202,7 +312,10 @@ export const addExpense = mutation({
     }
 
     // Create the expense record
-    const expenseId = await ctx.db.insert("expenses", expenseData);
+    const expenseId = await ctx.db.insert("expenses", {
+      ...expenseData,
+      ...indexFields(expenseData, payerId, nonPayerId),
+    });
 
     // Create user_expenses records for both participants (using USD amounts)
     const payerAmounts = calculateExpenseAmounts(
@@ -234,7 +347,7 @@ export const addExpense = mutation({
       throw new Error("Failed to create expense");
     }
 
-    return newExpense;
+    return publicExpense(newExpense);
   },
 });
 
@@ -339,7 +452,14 @@ export const updateExpense = mutation({
       };
     }
 
-    await ctx.db.patch("expenses", id, updateData);
+    await ctx.db.patch("expenses", id, {
+      ...updateData,
+      ...indexFields(
+        updateData,
+        connection.inviterUserId,
+        connection.inviteeUserId,
+      ),
+    });
 
     // Get updated expense data
     const updatedExpense = await ctx.db.get("expenses", id);
@@ -365,7 +485,7 @@ export const updateExpense = mutation({
       ),
     );
 
-    return { expense: updatedExpense };
+    return { expense: publicExpense(updatedExpense) };
   },
 });
 

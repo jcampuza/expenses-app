@@ -1,16 +1,17 @@
 import {
+  createEffect,
   createMemo,
   createSignal,
+  Errored,
   For,
   Loading,
-  Repeat,
   onSettled,
+  Repeat,
   Show,
   untrack,
 } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { FunctionReturnType } from "convex/server";
-import Fuse from "fuse.js";
 import { Plus } from "lucide";
 import ExpenseCard from "@/components/ExpenseCard";
 import { Button } from "@/components/ui/button";
@@ -39,6 +40,12 @@ import { AddExpenseForm, type ExpenseFormValue } from "./AddExpenseForm";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SkeletonCard } from "@/components/Skeletons";
 import { Icon } from "@/components/icons";
+import {
+  expensePageSize,
+  expenseSearchLimit,
+} from "../../shared/expenseSearch";
+
+const SEARCH_DEBOUNCE_MS = 300;
 
 const PAYER_FILTER_OPTIONS = [
   { value: "all", label: "All" },
@@ -47,8 +54,18 @@ const PAYER_FILTER_OPTIONS = [
 ] as const;
 
 type PayerFilter = (typeof PAYER_FILTER_OPTIONS)[number]["value"];
-type SharedExpenses = FunctionReturnType<typeof api.expenses.getSharedExpenses>;
-type SharedExpenseItem = SharedExpenses["items"][number];
+type SharedExpenseSearchResult = FunctionReturnType<
+  typeof api.expenses.searchSharedExpenses
+>;
+type SharedExpenseItem = SharedExpenseSearchResult["page"][number];
+type ExpensePageCursors = Array<string | null>;
+
+const FIRST_PAGE_CURSORS: ExpensePageCursors = [null];
+
+type PaginationState = {
+  key: string;
+  cursors: ExpensePageCursors;
+};
 
 function PayerFilterButton(props: {
   option: (typeof PAYER_FILTER_OPTIONS)[number];
@@ -113,17 +130,181 @@ function SharedExpenseCard(props: {
   );
 }
 
+function PaginationControls(props: {
+  pageNumber: number;
+  canPrevious: boolean;
+  canNext: boolean;
+  onPrevious: () => void;
+  onNext: () => void;
+}) {
+  return (
+    <nav
+      aria-label="Expense pagination"
+      class="mt-4 flex items-center justify-between gap-3 pb-20 md:pb-0"
+    >
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={!props.canPrevious}
+        onClick={() => props.onPrevious()}
+      >
+        Previous
+      </Button>
+      <span class="text-sm text-muted-foreground">Page {props.pageNumber}</span>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={!props.canNext}
+        onClick={() => props.onNext()}
+      >
+        Next
+      </Button>
+    </nav>
+  );
+}
+
+function ExpenseSearchResults(props: {
+  connectionId: Id<"user_connections">;
+  search: string;
+  payer: PayerFilter;
+  cursor: string | null;
+  pageNumber: number;
+  canPrevious: boolean;
+  onPrevious: () => void;
+  onNext: (continueCursor: string) => void;
+}) {
+  const summary = createQuery(api.expenses.getSharedSummary, () => ({
+    connectionId: props.connectionId,
+  }));
+  const results = createQuery(api.expenses.searchSharedExpenses, () => ({
+    connectionId: props.connectionId,
+    search: props.search,
+    payer: props.payer,
+    paginationOpts: {
+      numItems: expensePageSize,
+      cursor: props.cursor,
+    },
+  }));
+  const loadingFallback = () => (
+    <div
+      role="status"
+      class="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground"
+    >
+      Loading expenses...
+    </div>
+  );
+
+  return (
+    <Show when={summary()} fallback={loadingFallback()}>
+      {(summaryResult) => (
+        <Show when={results()} fallback={loadingFallback()}>
+          {(result) => {
+            const indexing = () => result().indexing;
+            const hasItems = () => result().page.length > 0;
+            const canNext = () =>
+              !result().isDone &&
+              !indexing() &&
+              result().continueCursor.length > 0 &&
+              result().continueCursor !== props.cursor;
+
+            return (
+              <>
+                <Show
+                  when={hasItems()}
+                  fallback={
+                    <div
+                      role="status"
+                      class="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground"
+                    >
+                      {indexing()
+                        ? "Indexing expenses. Results will appear automatically."
+                        : "No expenses match this view."}
+                    </div>
+                  }
+                >
+                  <div class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+                    <For
+                      each={result().page}
+                      keyed={(item) => item.expense._id}
+                    >
+                      {(expenseItem) => (
+                        <SharedExpenseCard
+                          item={expenseItem()}
+                          connectionId={props.connectionId}
+                          otherUserId={() => summaryResult().user._id}
+                        />
+                      )}
+                    </For>
+                  </div>
+                </Show>
+
+                <PaginationControls
+                  pageNumber={props.pageNumber}
+                  canPrevious={props.canPrevious}
+                  canNext={canNext()}
+                  onPrevious={() => props.onPrevious()}
+                  onNext={() => props.onNext(result().continueCursor)}
+                />
+              </>
+            );
+          }}
+        </Show>
+      )}
+    </Show>
+  );
+}
+
 export function ConnectionExpenseList(props: {
   connectionId: Id<"user_connections">;
 }) {
-  const me = useCurrentUser();
-  const expensesQuery = createQuery(api.expenses.getSharedExpenses, () => ({
-    connectionId: props.connectionId,
-  }));
-
   const [searchTerm, setSearchTerm] = createSignal("");
+  const [debouncedSearch, setDebouncedSearch] = createSignal("");
   const [payerFilter, setPayerFilter] = createSignal<PayerFilter>("all");
+  const trimmedSearch = () => debouncedSearch().trim();
+  const currentKey = createMemo(
+    () => JSON.stringify([props.connectionId, trimmedSearch(), payerFilter()]),
+    { name: "expenseQueryKey" },
+  );
+  const [pagination, setPagination] = createSignal<PaginationState>(() => ({
+    key: currentKey(),
+    cursors: FIRST_PAGE_CURSORS,
+  }));
+  const cursors = createMemo<ExpensePageCursors>(
+    () => {
+      const state = pagination();
+      return state.key === currentKey() ? state.cursors : FIRST_PAGE_CURSORS;
+    },
+    { name: "expensePageCursors" },
+  );
+  const currentCursor = () => {
+    const stack = cursors();
+    return stack[stack.length - 1] ?? null;
+  };
   let searchInput: HTMLInputElement | undefined;
+
+  createEffect(
+    () => currentKey(),
+    (key) => {
+      if (untrack(() => pagination().key) !== key) {
+        setPagination({ key, cursors: FIRST_PAGE_CURSORS });
+      }
+    },
+  );
+
+  createEffect(
+    () => searchTerm(),
+    (term) => {
+      if (term === untrack(() => debouncedSearch())) return;
+
+      const timeout = setTimeout(() => {
+        setDebouncedSearch(term);
+      }, SEARCH_DEBOUNCE_MS);
+
+      return () => clearTimeout(timeout);
+    },
+  );
 
   onSettled(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -149,38 +330,26 @@ export function ConnectionExpenseList(props: {
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const payerFiltered = createMemo(
-    () => {
-      const items = expensesQuery()?.items ?? [];
-      const currentUserId = me()._id;
-      const filter = payerFilter();
-      return filter === "mine"
-        ? items.filter((item) => item.expense.paidBy === currentUserId)
-        : filter === "theirs"
-          ? items.filter((item) => item.expense.paidBy !== currentUserId)
-          : items;
-    },
-    { name: "payerFilteredExpenses" },
-  );
-  const searchIndex = createMemo(
-    () =>
-      new Fuse(payerFiltered(), {
-        keys: ["expense.name", "expense.category"],
-        threshold: 0.3,
-      }),
-    { name: "expenseSearchIndex" },
-  );
-  const searchItemsResponse = createMemo(
-    () => {
-      const term = searchTerm().trim();
-      return term
-        ? searchIndex()
-            .search(term)
-            .map((result) => result.item)
-        : payerFiltered();
-    },
-    { name: "visibleExpenses" },
-  );
+  const handlePrevious = () => {
+    const stack = cursors();
+    if (stack.length <= 1) return;
+    searchInput?.scrollIntoView({ block: "center" });
+    setPagination({
+      key: currentKey(),
+      cursors: stack.slice(0, -1),
+    });
+  };
+
+  const handleNext = (continueCursor: string) => {
+    const stack = cursors();
+    const current = stack[stack.length - 1] ?? null;
+    if (!continueCursor || continueCursor === current) return;
+    searchInput?.scrollIntoView({ block: "center" });
+    setPagination({
+      key: currentKey(),
+      cursors: [...stack, continueCursor],
+    });
+  };
 
   return (
     <>
@@ -193,7 +362,8 @@ export function ConnectionExpenseList(props: {
             }}
             name="search"
             value={searchTerm()}
-            placeholder="Search..."
+            maxlength={expenseSearchLimit}
+            placeholder="Search by name or category"
             aria-label="Search expenses"
             onInput={(event) => setSearchTerm(event.currentTarget.value)}
           />
@@ -217,26 +387,59 @@ export function ConnectionExpenseList(props: {
 
       <Separator class="my-4" />
 
-      <div class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-        <For each={searchItemsResponse()} keyed={(item) => item.expense._id}>
-          {(expenseItem) => (
-            <SharedExpenseCard
-              item={expenseItem()}
-              connectionId={props.connectionId}
-              otherUserId={() => expensesQuery()!.user._id}
-            />
-          )}
-        </For>
-      </div>
-
-      <Show when={searchItemsResponse().length === 0}>
-        <div
-          role="status"
-          class="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground"
+      <Errored
+        fallback={(_error, reset) => (
+          <div class="space-y-4">
+            <div
+              role="alert"
+              class="rounded-md border border-destructive/30 p-6 text-center text-sm"
+            >
+              <p class="font-medium text-destructive">
+                Couldn't load expenses.
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                class="mt-3"
+                onClick={() => {
+                  setPagination({
+                    key: currentKey(),
+                    cursors: FIRST_PAGE_CURSORS,
+                  });
+                  reset();
+                }}
+              >
+                Retry from first page
+              </Button>
+            </div>
+          </div>
+        )}
+      >
+        <Loading
+          fallback={
+            <div class="space-y-4">
+              <div
+                role="status"
+                class="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground"
+              >
+                Loading expenses...
+              </div>
+            </div>
+          }
         >
-          No expenses match this view.
-        </div>
-      </Show>
+          <ExpenseSearchResults
+            connectionId={props.connectionId}
+            search={trimmedSearch()}
+            payer={payerFilter()}
+            cursor={currentCursor()}
+            pageNumber={cursors().length}
+            canPrevious={cursors().length > 1}
+            onPrevious={handlePrevious}
+            onNext={handleNext}
+          />
+        </Loading>
+      </Errored>
 
       <div class="fixed right-6 bottom-6 z-50 md:hidden">
         <AddExpenseDialogButton
@@ -327,12 +530,12 @@ function ConnectionAddExpenseForm(props: {
   onSubmit: (event: SubmitEvent, value: ExpenseFormValue) => void;
 }) {
   const me = useCurrentUser();
-  const expenses = createQuery(api.expenses.getSharedExpenses, () => ({
+  const summary = createQuery(api.expenses.getSharedSummary, () => ({
     connectionId: props.connectionId,
   }));
 
   return (
-    <Show when={expenses()}>
+    <Show when={summary()}>
       {(shared) => (
         <AddExpenseForm
           id="add-expense-form"

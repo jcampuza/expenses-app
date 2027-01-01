@@ -11,7 +11,7 @@ We already keep the last query snapshot in `src/lib/convex.ts` so returning to a
 A small implementation that fits this adapter:
 
 1. Export a `prewarmQuery(client, query, args)` helper that calls `client.onUpdate(...)`, writes the snapshot cache on the first value, and unsubscribes after 5 seconds (cancel the timer if the page mounts and subscribes for real).
-2. On `pointerenter` / `focus` of dashboard connection links (`ConnectionListItem`), prewarm `api.expenses.getSharedExpenses` with that `connectionId`. `getCurrentUserAuthenticated` is usually already live on the dashboard.
+2. On `pointerenter` / `focus` of dashboard connection links (`ConnectionListItem`), prewarm `api.expenses.getSharedSummary` with that `connectionId`. `getCurrentUserAuthenticated` is usually already live on the dashboard.
 3. Skip prefetch on coarse pointers if it feels noisy; the snapshot cache still covers back/forward navigation.
 
 Do not add a second cache (TanStack Query, etc.). One snapshot map plus Convex’s existing subscription dedupe is enough.

@@ -1,4 +1,5 @@
 import { getUserExpenseRows } from "./queries";
+import { publicExpense } from "./expenseIndex";
 import { Id } from "./_generated/dataModel";
 import { type QueryCtx } from "./_generated/server";
 
@@ -46,7 +47,7 @@ export const getExpensesByUserId = async (
   const expenses = await Promise.all(
     userExpenses.map(async (ue) => {
       const expense = await ctx.db.get("expenses", ue.expenseId);
-      return expense;
+      return expense && publicExpense(expense);
     }),
   );
 

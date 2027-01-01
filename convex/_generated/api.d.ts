@@ -11,6 +11,7 @@
 import type * as connections from "../connections.js";
 import type * as crons from "../crons.js";
 import type * as exchangeRates from "../exchangeRates.js";
+import type * as expenseIndex from "../expenseIndex.js";
 import type * as expenses from "../expenses.js";
 import type * as helpers from "../helpers.js";
 import type * as http from "../http.js";
@@ -29,6 +30,7 @@ declare const fullApi: ApiFromModules<{
   connections: typeof connections;
   crons: typeof crons;
   exchangeRates: typeof exchangeRates;
+  expenseIndex: typeof expenseIndex;
   expenses: typeof expenses;
   helpers: typeof helpers;
   http: typeof http;
