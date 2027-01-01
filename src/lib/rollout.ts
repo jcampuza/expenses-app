@@ -9,6 +9,7 @@ export type RolloutState = {
 export type AuthProviderName = "clerk" | "workos";
 
 const pilotChoiceKey = "expensemate:workos-pilot";
+export const inviteKey = "expensemate:pending-invite";
 const callbackPath = /^\/callback\/?$/;
 
 /** Browser choice only; Convex enforces the rollout mode and pilot eligibility. */
@@ -35,10 +36,14 @@ export function isAuthCallback(pathname = window.location.pathname): boolean {
 }
 
 export function clearAuthCallback() {
-  const url = new URL(window.location.href);
-  if (!callbackPath.test(url.pathname)) return;
-
-  window.history.replaceState(null, "", "/");
+  // The SDK may already have scrubbed the authorization code on success.
+  const path = window.sessionStorage.getItem(inviteKey);
+  window.sessionStorage.removeItem(inviteKey);
+  window.history.replaceState(
+    null,
+    "",
+    path?.startsWith("/invite/") ? path : "/",
+  );
   window.sessionStorage.removeItem("workos:code-verifier");
 }
 

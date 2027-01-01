@@ -6,14 +6,14 @@ import {
 } from "@workos-inc/authkit-js";
 import type { AuthClient, AuthState } from "./auth-client";
 
-const inviteKey = "expensemate:pending-invite";
+import { clearAuthCallback, inviteKey, isAuthCallback } from "./rollout";
 
 export async function createWorkOSClient(
   clientId: string,
   onState: (state: AuthState) => void,
   devMode: boolean,
 ): Promise<AuthClient> {
-  const callback = /^\/callback\/?$/.test(location.pathname);
+  const callback = isAuthCallback();
   let stopped = false;
   const signedOut = () => {
     if (stopped) return;
@@ -39,11 +39,8 @@ export async function createWorkOSClient(
     onRefreshFailure: signedOut,
   });
 
-  if (callback) {
-    const path = sessionStorage.getItem(inviteKey);
-    sessionStorage.removeItem(inviteKey);
-    history.replaceState(null, "", path?.startsWith("/invite/") ? path : "/");
-  }
+  if (callback && (isAuthCallback() || sessionStorage.getItem(inviteKey)))
+    clearAuthCallback();
   if (!client.getUser()) onState({ sessionId: null, user: null });
 
   function handleStorage(event: StorageEvent) {

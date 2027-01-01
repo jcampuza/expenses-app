@@ -34,7 +34,7 @@ Operator sequence on the disposable backend (use the Convex dashboard with the d
 4. While frozen, set `mode: "pilot"` with an explicit nonempty `pilots` array of linked Convex user IDs. Open `/?auth=workos` in a test tab; `/?auth=clerk` returns to Clerk. Check access for a pilot and denial for a non-pilot. The query parameter chooses a client only. Switch to `mode: "workos"` with `pilots: []`, then unfreeze in a separate call. Record a test expense.
 5. Roll back with `mode: "clerk", frozen: true, pilots: []`. This blocks all WorkOS links immediately. Verify the new expense through Clerk before unfreezing. Rollback retains links and existing users. **New registrations stay paused even after rollback** while links exist. Plan an explicit recovery or cleanup release before reopening registration.
 
-Open tabs prompt for reload when the mode changes. This does not revoke provider sessions. Before production, test revocation, fresh sign-in and recovery from a canceled callback with the actual production cookie configuration.
+Open tabs prompt for reload when the mode changes. On dual deployments the app asks for account confirmation before mounting a signed-in ledger. Confirmation does not revoke provider sessions or prove a fresh login. Before production, enforce and test revocation, fresh sign-in and recovery from a canceled callback with the actual production cookie configuration.
 
 ## 1. Prepare production without switching traffic
 

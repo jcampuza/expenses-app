@@ -43,6 +43,7 @@ export function AuthProvider(props: ParentProps) {
   const [frozen, setFrozen] = createSignal(false);
   const [reloadRequired, setReloadRequired] = createSignal(false);
   const [workosPilot, setWorkosPilot] = createSignal(false);
+  const [confirmAccount, setConfirmAccount] = createSignal(false);
 
   onSettled(() => {
     let disposed = false;
@@ -50,7 +51,12 @@ export function AuthProvider(props: ParentProps) {
     let stopRollout: (() => void) | undefined;
 
     const onState = (next: AuthState) => {
-      if (!disposed && !reloadRequired()) setState(next);
+      if (disposed || reloadRequired()) return;
+      // Never open a ledger silently from a restored session on a dual deployment.
+      if (dualId && next.sessionId !== untrack(state).sessionId) {
+        setConfirmAccount(!!next.sessionId);
+      }
+      setState(next);
     };
 
     const convexUrl = import.meta.env.VITE_CONVEX_URL;
@@ -91,6 +97,7 @@ export function AuthProvider(props: ParentProps) {
       if (isAuthCallback()) clearAuthCallback();
       setLoadFailed(failed);
       setReloadRequired(true);
+      stopRollout?.();
       loaded?.dispose();
       loaded = undefined;
       setState(signedOutState);
@@ -182,7 +189,7 @@ export function AuthProvider(props: ParentProps) {
       >
         <>
           <Show when={workosPilot() && (!state().sessionId || loadFailed())}>
-            <a href="/?auth=clerk" class="block text-center underline">
+            <a href="?auth=clerk" class="block text-center underline">
               Return to Clerk sign-in
             </a>
           </Show>
@@ -219,7 +226,36 @@ export function AuthProvider(props: ParentProps) {
               </div>
             }
           >
-            {props.children}
+            <Show
+              when={!confirmAccount()}
+              fallback={
+                <div class="container mx-auto flex grow flex-col items-center gap-4 p-12 text-center">
+                  <p>
+                    Continue as{" "}
+                    {state().user?.email ||
+                      state().user?.fullName ||
+                      "the signed-in user"}
+                    ?
+                  </p>
+                  <button
+                    type="button"
+                    class="underline"
+                    onClick={() => setConfirmAccount(false)}
+                  >
+                    Continue
+                  </button>
+                  <button
+                    type="button"
+                    class="underline"
+                    onClick={() => void resolveClient().signOut()}
+                  >
+                    Sign out
+                  </button>
+                </div>
+              }
+            >
+              {props.children}
+            </Show>
           </Show>
         </>
       </Show>
