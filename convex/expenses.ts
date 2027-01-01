@@ -4,8 +4,7 @@ import { Doc, Id } from "./_generated/dataModel";
 import {
   assertUsersConnection,
   getUsersSharedExpenses,
-  getUserExpenseRows,
-  sharedBalanceFromExpenseRows,
+  pairBalance,
 } from "./queries";
 import { getMeDocument, getExpensesByUserId } from "./helpers";
 import { paginationOptsValidator } from "convex/server";
@@ -18,7 +17,8 @@ import {
   participantKey,
   publicExpense,
   sharesFor,
-  unindexed,
+  pairPending,
+  publicShare,
 } from "./expenseIndex";
 
 // Validator for updating an expense
@@ -67,18 +67,14 @@ export const getSharedSummary = query({
       ctx,
       connectionId,
     );
-    const [other, mine, theirs] = await Promise.all([
+    const [other, totalBalance] = await Promise.all([
       ctx.db.get("users", otherUserId),
-      getUserExpenseRows(ctx, userId),
-      getUserExpenseRows(ctx, otherUserId),
+      pairBalance(ctx, userId, otherUserId),
     ]);
     if (!other) throw new Error("Other user not found");
     return {
       user: { _id: other._id, name: other.name },
-      totalBalance: sharedBalanceFromExpenseRows(
-        mine,
-        new Set(theirs.map((row) => row.expenseId)),
-      ),
+      totalBalance,
     };
   },
 });
@@ -107,30 +103,36 @@ export const searchSharedExpenses = query({
     const paidBy =
       payer === "mine" ? userId : payer === "theirs" ? otherUserId : undefined;
     // Never show a partial history while the migration is running.
-    const indexing = !!(await unindexed(ctx).first());
+    const indexing = await pairPending(ctx, userId, otherUserId);
     // Mirror Convex's tokenizer and stay within its 16-term limit.
-    const terms = search.match(/[\p{L}\p{N}]+/gu) ?? [];
+    const terms = (search.match(/[\p{L}\p{N}]+/gu) ?? [])
+      .slice(0, 16)
+      .map((term) => Array.from(term).slice(0, 32).join(""));
     if (indexing || (search.trim() && !terms.length))
       return { page: [], isDone: true, continueCursor: "", indexing };
     const expenses = ctx.db.query("expenses");
     const query = terms.length
       ? expenses.withSearchIndex("search_expenses", (q) => {
           const scoped = q
-            .search("searchText", terms.slice(0, 16).join(" "))
+            .search("searchText", terms.join(" "))
             .eq("pairKey", pairKey);
           return paidBy ? scoped.eq("paidBy", paidBy) : scoped;
         })
       : paidBy
         ? expenses
-            .withIndex("by_pair_payer_date", (q) =>
+            .withIndex("by_pair_payer_instant", (q) =>
               q.eq("pairKey", pairKey).eq("paidBy", paidBy),
             )
             .order("desc")
         : expenses
-            .withIndex("by_pair_date", (q) => q.eq("pairKey", pairKey))
+            .withIndex("by_pair_instant", (q) => q.eq("pairKey", pairKey))
             .order("desc");
     // Don't forward caller-controlled endCursor or read limits.
     const result = await query.paginate({ cursor, numItems });
+    // A required split can contain an incomplete page. Let the existing
+    // error boundary offer a restart instead of advancing past missing rows.
+    if (result.pageStatus === "SplitRequired")
+      throw new Error("Expense page incomplete; narrow the search and retry");
     const page = await Promise.all(
       result.page.map(async (expense) => {
         const [a, b] = await sharesFor(ctx, expense._id);
@@ -143,8 +145,8 @@ export const searchSharedExpenses = query({
           throw new Error("Expense does not belong to this connection");
         return {
           expense: publicExpense(expense),
-          userAExpense,
-          userBExpense,
+          userAExpense: publicShare(userAExpense),
+          userBExpense: publicShare(userBExpense),
           balance: userAExpense.amountPaid - userAExpense.amountOwed,
         };
       }),
@@ -332,11 +334,13 @@ export const addExpense = mutation({
     await Promise.all([
       ctx.db.insert("user_expenses", {
         userId: payerId,
+        otherUserId: nonPayerId,
         expenseId: expenseId,
         ...payerAmounts,
       }),
       ctx.db.insert("user_expenses", {
         userId: nonPayerId,
+        otherUserId: payerId,
         expenseId: expenseId,
         ...nonPayerAmounts,
       }),
@@ -377,12 +381,7 @@ export const updateExpense = mutation({
       throw new Error("Expense not found");
     }
 
-    // Each expense has exactly two participant rows; validate the complete set below.
-    // eslint-disable-next-line @convex-dev/no-collect-in-query
-    const existingUserExpenses = await ctx.db
-      .query("user_expenses")
-      .withIndex("by_expense", (q) => q.eq("expenseId", id))
-      .collect();
+    const existingUserExpenses = await sharesFor(ctx, id);
 
     const participantIds = [connection.inviterUserId, connection.inviteeUserId];
     const expenseUserIds = new Set(
@@ -473,15 +472,17 @@ export const updateExpense = mutation({
 
     await Promise.all(
       existingUserExpenses.map((userExpense) =>
-        ctx.db.patch(
-          "user_expenses",
-          userExpense._id,
-          calculateExpenseAmounts(
+        ctx.db.patch("user_expenses", userExpense._id, {
+          otherUserId:
+            userExpense.userId === connection.inviterUserId
+              ? connection.inviteeUserId
+              : connection.inviterUserId,
+          ...calculateExpenseAmounts(
             totalCost,
             splitEqually,
             userExpense.userId === payerId,
           ),
-        ),
+        }),
       ),
     );
 

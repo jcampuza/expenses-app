@@ -18,9 +18,14 @@ export default defineSchema({
     // Optional during backfill. Derived from the shares, name and category.
     pairKey: v.optional(v.string()),
     searchText: v.optional(v.string()),
+    dateMs: v.optional(v.number()),
+    indexState: v.optional(
+      v.union(v.literal("ready"), v.literal("quarantined")),
+    ),
   })
-    .index("by_pair_date", ["pairKey", "date"])
-    .index("by_pair_payer_date", ["pairKey", "paidBy", "date"])
+    .index("by_index_state", ["indexState"])
+    .index("by_pair_instant", ["pairKey", "dateMs"])
+    .index("by_pair_payer_instant", ["pairKey", "paidBy", "dateMs"])
     .searchIndex("search_expenses", {
       searchField: "searchText",
       filterFields: ["pairKey", "paidBy"],
@@ -34,11 +39,12 @@ export default defineSchema({
 
   user_expenses: defineTable({
     userId: v.id("users"),
+    otherUserId: v.optional(v.id("users")),
     expenseId: v.id("expenses"),
     amountPaid: v.number(),
     amountOwed: v.number(),
   })
-    .index("by_user", ["userId"])
+    .index("by_participants", ["userId", "otherUserId"])
     .index("by_expense", ["expenseId"]),
 
   user_connections: defineTable({

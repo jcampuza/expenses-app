@@ -1,6 +1,11 @@
 import { QueryCtx } from "./_generated/server";
 import { Doc, Id } from "./_generated/dataModel";
-import { publicExpense } from "./expenseIndex";
+import {
+  assertNotQuarantined,
+  pairPending,
+  publicExpense,
+  publicShare,
+} from "./expenseIndex";
 
 type CheckUsersConnectionArgs = {
   connectionId: Id<"user_connections">;
@@ -66,7 +71,7 @@ export async function getUserExpenseRows(
   // eslint-disable-next-line @convex-dev/no-collect-in-query
   return await convex.db
     .query("user_expenses")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .withIndex("by_participants", (q) => q.eq("userId", userId))
     .collect();
 }
 
@@ -86,15 +91,29 @@ export function sumBalances(amounts: Iterable<number>) {
   return total + correction;
 }
 
-export function sharedBalanceFromExpenseRows(
-  userAExpenses: Doc<"user_expenses">[],
-  userBExpenseIds: ReadonlySet<Id<"expenses">>,
+export async function pairBalance(
+  ctx: QueryCtx,
+  userId: Id<"users">,
+  otherUserId: Id<"users">,
 ) {
-  return sumBalances(
-    userAExpenses
-      .filter((row) => userBExpenseIds.has(row.expenseId))
-      .map((row) => row.amountPaid - row.amountOwed),
-  );
+  if (await pairPending(ctx, userId, otherUserId)) {
+    // Keep already-deployed clients accurate during the one-time migration.
+    return (
+      await getUsersSharedExpenses(ctx, {
+        userIdA: userId,
+        userIdB: otherUserId,
+      })
+    ).totalBalance;
+  }
+  // One share per expense in this pair. Never truncate financial totals.
+  // eslint-disable-next-line @convex-dev/no-collect-in-query
+  const rows = await ctx.db
+    .query("user_expenses")
+    .withIndex("by_participants", (q) =>
+      q.eq("userId", userId).eq("otherUserId", otherUserId),
+    )
+    .collect();
+  return sumBalances(rows.map((row) => row.amountPaid - row.amountOwed));
 }
 
 export async function findConnectionBetweenUsers(
@@ -154,6 +173,7 @@ export async function getUsersSharedExpenses(
   }> = [];
 
   for (const expense of validExpenses) {
+    assertNotQuarantined(expense);
     const userAExpense = userAExpenseMap.get(expense._id);
     const userBExpense = userBExpenseMap.get(expense._id);
 
@@ -176,7 +196,10 @@ export async function getUsersSharedExpenses(
   shared.sort((a, b) => {
     const dateA = new Date(a.expense.date);
     const dateB = new Date(b.expense.date);
-    return dateB.getTime() - dateA.getTime();
+    return (
+      dateB.getTime() - dateA.getTime() ||
+      b.expense._creationTime - a.expense._creationTime
+    );
   });
 
   // Calculate total balance: positive means userA is owed money, negative means userA owes money
@@ -185,8 +208,8 @@ export async function getUsersSharedExpenses(
   return {
     items: shared.map((item) => ({
       expense: publicExpense(item.expense),
-      userAExpense: item.userAExpense,
-      userBExpense: item.userBExpense,
+      userAExpense: publicShare(item.userAExpense),
+      userBExpense: publicShare(item.userBExpense),
       balance: item.userABalance, // How much userA is owed/owes for this expense
     })),
     totalBalance,

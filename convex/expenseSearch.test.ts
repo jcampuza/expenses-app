@@ -2,7 +2,7 @@
 import { convexTest } from "convex-test";
 import type { FunctionReturnType } from "convex/server";
 import { expect, test } from "vitest";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
 
@@ -102,11 +102,17 @@ const page = (
     paginationOpts: { numItems, cursor },
   });
 
-async function all(c: Reader, id: Cid, search = "", payer: Payer = "all") {
+async function all(
+  c: Reader,
+  id: Cid,
+  search = "",
+  payer: Payer = "all",
+  numItems = 25,
+) {
   const items: Item[] = [];
   let cursor: string | null = null;
   for (let pages = 1; pages <= 20; pages++) {
-    const result = await page(c, id, search, payer, cursor);
+    const result = await page(c, id, search, payer, cursor, numItems);
     items.push(...result.page);
     if (result.isDone) return { items, pages };
     cursor = result.continueCursor;
@@ -183,6 +189,198 @@ test("searchSharedExpenses paginates in date order and validates args", async ()
   const max = await page(alice.client, id, "", "all", null, 50);
   expect([max.page.length, max.isDone]).toEqual([30, true]);
   expect((await all(alice.client, id, "q".repeat(100))).items).toEqual([]);
+});
+
+test("pending and quarantined expenses only block their own pair", async () => {
+  const t = makeTest();
+  const { alice, a, id } = await makePair(t);
+  const charlie = await createUser(t, "user_charlie", "Charlie");
+  const ac = await connect(alice.client, charlie.client, charlie.userId);
+  await add(alice.client, id, a);
+  const broken = await t.run(async (ctx) => {
+    const expenseId = await ctx.db.insert("expenses", {
+      name: "Legacy",
+      date: "bad date",
+      currency: "USD",
+      totalCost: 10,
+      paidBy: a,
+    });
+    for (const userId of [a, charlie.userId])
+      await ctx.db.insert("user_expenses", {
+        expenseId,
+        userId,
+        amountPaid: userId === a ? 10 : 0,
+        amountOwed: 5,
+      });
+    return expenseId;
+  });
+  expect((await page(alice.client, ac)).indexing).toBe(true);
+  expect((await page(alice.client, id)).page).toHaveLength(1);
+  const result = await t.mutation(internal.expenseIndex.backfill, {
+    dryRun: false,
+  });
+  expect(result.invalid).toEqual([broken]);
+  await expect(old(alice.client, ac)).rejects.toThrow(/requires review/);
+  await expect(sum(alice.client, ac)).rejects.toThrow(/requires review/);
+  await expect(page(alice.client, ac)).rejects.toThrow(/requires review/);
+  expect((await page(alice.client, id)).page).toHaveLength(1);
+  expect((await sum(alice.client, id)).totalBalance).toBe(50);
+});
+
+test("orders mixed-offset and date-only expenses by instant", async () => {
+  const t = makeTest();
+  const { alice, bob, a, b, id } = await makePair(t);
+  const specs = [
+    ["Date only", "2026-01-02", "bob"],
+    ["UTC noon", "2026-01-02T12:00:00Z", "alice"],
+    ["Plus nine", "2026-01-02T08:00:00+09:00", "alice"],
+    ["Minus five", "2026-01-01T22:00:00-05:00", "bob"],
+  ] as const;
+  for (const [name, date, paid] of specs) {
+    await add(
+      paid === "alice" ? alice.client : bob.client,
+      id,
+      paid === "alice" ? a : b,
+      {
+        name,
+        date,
+      },
+    );
+  }
+  const cases = [
+    ["all", ["UTC noon", "Minus five", "Date only", "Plus nine"]],
+    ["mine", ["UTC noon", "Plus nine"]],
+    ["theirs", ["Minus five", "Date only"]],
+  ] as const;
+  for (const [payer, want] of cases) {
+    expect(names((await all(alice.client, id, "", payer)).items)).toEqual(want);
+  }
+  expect(names((await old(alice.client, id)).items)).toEqual(cases[0][1]);
+});
+
+test("breaks same-instant ties newest creation first across pages", async () => {
+  const t = makeTest();
+  const { alice, a, id } = await makePair(t);
+  const dates = [
+    "2026-03-01T10:00:00Z",
+    "2026-03-01T12:00:00+02:00",
+    "2026-03-01T05:00:00-05:00",
+    "2026-03-01T10:00:00+00:00",
+  ];
+  for (const [i, date] of dates.entries()) {
+    await add(alice.client, id, a, { name: `Tie ${i + 1}`, date });
+  }
+  const want = ["Tie 4", "Tie 3", "Tie 2", "Tie 1"];
+  const first = await page(alice.client, id, "", "all", null, 2);
+  expect(names(first.page)).toEqual(want.slice(0, 2));
+  expect(first.isDone).toBe(false);
+  const second = await page(
+    alice.client,
+    id,
+    "",
+    "all",
+    first.continueCursor,
+    2,
+  );
+  expect(names(second.page)).toEqual(want.slice(2));
+  expect(second.isDone).toBe(true);
+  expect(names((await old(alice.client, id)).items)).toEqual(want);
+});
+
+test("active search pagination respects payer filters", async () => {
+  const t = makeTest();
+  const { alice, bob, a, b, id } = await makePair(t);
+  for (let i = 0; i < 10; i++) {
+    const alicePaid = i % 2 === 0;
+    await add(alicePaid ? alice.client : bob.client, id, alicePaid ? a : b, {
+      name: `Active search ${i}`,
+      date: `2026-02-${String(i + 1).padStart(2, "0")}`,
+    });
+  }
+  const want = {
+    all: Array.from({ length: 10 }, (_, i) => `Active search ${i}`),
+    mine: Array.from({ length: 5 }, (_, i) => `Active search ${i * 2}`),
+    theirs: Array.from({ length: 5 }, (_, i) => `Active search ${i * 2 + 1}`),
+  };
+  for (const payer of ["all", "mine", "theirs"] as const) {
+    const { items, pages } = await all(alice.client, id, "active", payer, 3);
+    expect(pages).toBeGreaterThan(1);
+    expect(new Set(items.map((x) => x.expense._id)).size).toBe(items.length);
+    expect(names(items).sort()).toEqual([...want[payer]].sort());
+    if (payer !== "all") {
+      for (const item of items) {
+        expect(item.expense.paidBy).toBe(payer === "mine" ? a : b);
+      }
+    }
+  }
+});
+
+test("search rejects invalid page sizes", async () => {
+  const t = makeTest();
+  const { alice, id } = await seed(t);
+  for (const numItems of [0, -1, 1.5, 51]) {
+    await expect(
+      page(alice.client, id, "", "all", null, numItems),
+    ).rejects.toThrow();
+  }
+});
+
+test("unrelated users' balances survive edits and deletes", async () => {
+  const t = makeTest();
+  const alice = await createUser(t, "user_alice", "Alice");
+  const bob = await createUser(t, "user_bob", "Bob");
+  const charlie = await createUser(t, "user_charlie", "Charlie");
+  const ab = await connect(alice.client, bob.client, bob.userId);
+  const ac = await connect(alice.client, charlie.client, charlie.userId);
+  const dinner = await add(alice.client, ab, alice.userId, {
+    name: "Dinner",
+    date: "2026-01-05",
+    totalCost: 100,
+  });
+  const coffee = await add(bob.client, ab, bob.userId, {
+    name: "Coffee",
+    date: "2026-01-04",
+    totalCost: 20,
+  });
+  const flight = await add(alice.client, ac, alice.userId, {
+    name: "Flight",
+    date: "2026-01-03",
+    totalCost: 300,
+  });
+  const taxi = await add(charlie.client, ac, charlie.userId, {
+    name: "Taxi",
+    date: "2026-01-02",
+    totalCost: 40,
+  });
+  const acBalances = async () => [
+    await sum(alice.client, ac),
+    await sum(charlie.client, ac),
+  ];
+  const abBalances = async () => [
+    await sum(alice.client, ab),
+    await sum(bob.client, ab),
+  ];
+  const beforeAC = await acBalances();
+  await alice.client.mutation(updateQ, {
+    id: dinner._id,
+    connectionId: ab,
+    totalCost: 80,
+    paidBy: bob.userId,
+    splitEqually: true,
+  });
+  await alice.client.mutation(deleteQ, { id: coffee._id });
+  expect(await acBalances()).toEqual(beforeAC);
+  const afterAB = await abBalances();
+  await alice.client.mutation(updateQ, {
+    id: taxi._id,
+    connectionId: ac,
+    totalCost: 100,
+    paidBy: alice.userId,
+    splitEqually: true,
+  });
+  await alice.client.mutation(deleteQ, { id: flight._id });
+  expect(await abBalances()).toEqual(afterAB);
+  expect(await acBalances()).not.toEqual(beforeAC);
 });
 
 test("edits and deletes refresh search, filters, ordering, and summary", async () => {

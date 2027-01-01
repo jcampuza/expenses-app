@@ -4,7 +4,7 @@ import type { Id } from "./_generated/dataModel";
 import {
   getUserExpenseRows,
   getUsersConnections,
-  sharedBalanceFromExpenseRows,
+  pairBalance,
 } from "./queries";
 import { getMeDocument } from "./helpers";
 
@@ -67,8 +67,6 @@ export async function connectionBalances(ctx: QueryCtx, userId: Id<"users">) {
     return [];
   }
 
-  const myExpenseRows = await getUserExpenseRows(ctx, userId);
-
   const result = await Promise.all(
     connections.map(async (connection) => {
       const otherUserId =
@@ -76,8 +74,8 @@ export async function connectionBalances(ctx: QueryCtx, userId: Id<"users">) {
           ? connection.inviterUserId
           : connection.inviteeUserId;
 
-      const [otherExpenseRows, otherUser] = await Promise.all([
-        getUserExpenseRows(ctx, otherUserId),
+      const [totalBalance, otherUser] = await Promise.all([
+        pairBalance(ctx, userId, otherUserId),
         ctx.db.get("users", otherUserId),
       ]);
 
@@ -85,10 +83,7 @@ export async function connectionBalances(ctx: QueryCtx, userId: Id<"users">) {
         connectionId: connection._id,
         userId: otherUserId,
         name: otherUser?.name ?? "They",
-        totalBalance: sharedBalanceFromExpenseRows(
-          myExpenseRows,
-          new Set(otherExpenseRows.map((row) => row.expenseId)),
-        ),
+        totalBalance,
       };
     }),
   );

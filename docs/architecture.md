@@ -101,9 +101,9 @@ Notes:
   - Patches the `expenses` row and updates `user_expenses` amounts.
 - `expenses.getMyExpenses`: Convenience query for the current user’s expenses.
 - `expenses.getSharedExpenses`: Compatibility endpoint for existing clients during the search migration.
-- `expenses.getSharedSummary`: Returns the other participant and the full balance. This still reads the participants' share rows, independently of pagination.
+- `expenses.getSharedSummary`: Returns the other participant and the full balance. Once migrated, this and the dashboard sum the caller's shares for just that pair via `by_participants`, independently of pagination. Cost remains linear in the pair's history.
 - `expenses.searchSharedExpenses`: Validates membership, derives a sorted participant key, and verifies both shares on every returned expense. The app requests 25 rows; the API accepts 1–50. Only the current page is subscribed. Pass `continueCursor` back as `paginationOpts.cursor` until `isDone`. Cursors are specific to the query; concurrent edits can change page boundaries.
-- Browsing uses ISO date order (newest first) with a separate payer index. Search uses Convex relevance order across names and categories with the same participant and payer constraints. The final word matches prefixes. Convex can match any term and does not provide Fuse-style typo tolerance. Search input is capped at 100 characters and uses the first 16 terms. The text index has a 1,024-result scan limit; use ordinary date pagination for complete exports.
+- Browsing sorts by timestamp, then creation time (both newest first), with a separate payer index. Search uses Convex relevance order across names and categories with the same participant and payer constraints. The final word matches prefixes. Convex can match any term and does not provide Fuse-style typo tolerance. Search input is capped at 100 characters and uses the first 16 terms, up to 32 characters each. The text index has a 1,024-result scan limit; use ordinary date pagination for complete exports.
 
 ### Expense index rollout
 
@@ -114,7 +114,9 @@ bunx convex run --deployment <target> expenseIndex:backfill '{"dryRun":true}'
 bunx convex run --deployment <target> expenseIndex:backfill '{"dryRun":false}'
 ```
 
-The dry run validates the next batch only. Repeat the write until `more` is false, then verify `count: 0` with another dry run. Each batch processes up to 50 expenses missing `pairKey`; malformed shares or payers abort the batch for investigation. The new list shows an indexing message while any legacy expense remains. Verify counts and balances against the compatibility endpoint before publishing the frontend. Production requires this explicit migration before the normal Vercel cutover; preview deploys do not update Convex automatically.
+The dry run validates the next 50 expenses missing `indexState`. Repeat the write until `more` is false, recording `invalid` IDs from each batch. Each write atomically indexes both shares and the expense. Pending pairs show an indexing message and use the legacy balance calculation. Invalid dates, shares or payers quarantine the expense so other rows can progress. Repair the source data and run the mutation with `{"dryRun":false,"retryId":"<expense ID>"}` for each affected expense. Use the same targeted rebuild after importing records with stale derived fields.
+
+Before publishing the frontend, verify a dry run returns `count: 0`, the `by_index_state` range for `quarantined` is empty, and counts and balances match the compatibility endpoint. Production requires this explicit migration before the normal Vercel cutover; preview deploys do not update Convex automatically.
 
 ### Exchange Rates
 
