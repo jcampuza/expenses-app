@@ -31,7 +31,7 @@ export const getMyExpenses = query({
 
 // Get shared expenses between the current user and another user
 export const getSharedExpenses = query({
-  args: { connectionId: v.id("user_connections") }, // Clerk User ID
+  args: { connectionId: v.id("user_connections") },
   handler: async (ctx, args) => {
     const me = await getMeDocument(ctx);
 
@@ -145,7 +145,7 @@ export const addExpense = mutation({
     updatedAt: v.optional(v.string()),
   }),
   handler: async (ctx, args) => {
-    const me = await getMeDocument(ctx, "write");
+    const me = await getMeDocument(ctx);
 
     // Validate connection and get participants
     const { otherUserId } = await validateConnectionAndGetParticipants(
@@ -242,7 +242,7 @@ export const addExpense = mutation({
 export const updateExpense = mutation({
   args: updateExpenseValidator,
   handler: async (ctx, args) => {
-    const me = await getMeDocument(ctx, "write");
+    const me = await getMeDocument(ctx);
 
     const { id, connectionId } = args;
 
@@ -373,7 +373,7 @@ export const updateExpense = mutation({
 export const deleteExpense = mutation({
   args: { id: v.id("expenses") },
   handler: async (ctx, args) => {
-    const me = await getMeDocument(ctx, "write");
+    const me = await getMeDocument(ctx);
 
     // Fetch the expense to verify ownership if necessary
     const existingExpense = await ctx.db.get("expenses", args.id);

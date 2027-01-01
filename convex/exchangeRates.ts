@@ -7,7 +7,6 @@ import {
 } from "./_generated/server";
 import { z } from "zod";
 import { internal } from "./_generated/api";
-import { writesFrozen } from "./rollout";
 
 const exchangeRatesResponseSchema = z.object({
   success: z.boolean(),
@@ -74,7 +73,6 @@ export const storeExchangeRates = internalMutation({
     ),
   },
   handler: async (ctx, args) => {
-    if (await writesFrozen(ctx)) return;
     console.info("storeExchangeRates start", args);
     const { rates } = args;
 

@@ -3,13 +3,16 @@ import solid from "@solidjs/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
 import { fileRoutes } from "filesystem-routing/vite";
 import { analyzer } from "vite-bundle-analyzer";
-import { dualClientId, productionUrl } from "./shared/workos-preview";
+import { workosClientId, productionUrl, previewUrl } from "./shared/workos";
+
+if (process.env.VERCEL_ENV === "preview")
+  process.env.VITE_CONVEX_URL = previewUrl;
 
 // Vercel runs this build before convex deploy publishes the backend.
 if (
   process.env.VERCEL_ENV === "production" &&
   (process.env.VITE_CONVEX_URL !== productionUrl ||
-    process.env.WORKOS_CLIENT_ID !== dualClientId(productionUrl) ||
+    process.env.WORKOS_CLIENT_ID !== workosClientId(productionUrl) ||
     process.env.WORKOS_APP_ORIGIN !== "https://www.expensemate.fyi" ||
     !process.env.WORKOS_API_KEY ||
     (process.env.WORKOS_COOKIE_PASSWORD?.length ?? 0) < 32)

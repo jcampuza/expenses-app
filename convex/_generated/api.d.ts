@@ -13,10 +13,8 @@ import type * as crons from "../crons.js";
 import type * as exchangeRates from "../exchangeRates.js";
 import type * as expenses from "../expenses.js";
 import type * as helpers from "../helpers.js";
-import type * as identityMigration from "../identityMigration.js";
 import type * as invitations from "../invitations.js";
 import type * as queries from "../queries.js";
-import type * as rollout from "../rollout.js";
 import type * as user from "../user.js";
 
 import type {
@@ -31,10 +29,8 @@ declare const fullApi: ApiFromModules<{
   exchangeRates: typeof exchangeRates;
   expenses: typeof expenses;
   helpers: typeof helpers;
-  identityMigration: typeof identityMigration;
   invitations: typeof invitations;
   queries: typeof queries;
-  rollout: typeof rollout;
   user: typeof user;
 }>;
 

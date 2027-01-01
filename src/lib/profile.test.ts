@@ -20,7 +20,7 @@ describe("profileFields", () => {
     ).toEqual({ name: "Grace Brewster Hopper", email: "grace@example.test" });
   });
 
-  it("joins trimmed given and family names from a Clerk profile", () => {
+  it("joins trimmed given and family names from camelCase profile fields", () => {
     expect(
       profileFields({
         givenName: "  Grace ",

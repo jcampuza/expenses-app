@@ -1,4 +1,4 @@
-import { getMeDocument, requireAccountIdentity } from "./helpers";
+import { requireAccountIdentity, getMeDocument } from "./helpers";
 import { v } from "convex/values";
 import { profileFields } from "../shared/profile";
 import { mutation, query } from "./_generated/server";
@@ -14,15 +14,13 @@ export const persist = mutation({
     ),
   },
   handler: async (ctx) => {
-    const { identity, user, canCreate, frozen } =
-      await requireAccountIdentity(ctx);
+    const { identity, user } = await requireAccountIdentity(ctx);
     const profile = profileFields(identity);
 
     if (user !== null) {
       if (
-        !frozen &&
-        ((profile.name && profile.name !== user.name) ||
-          (profile.email && profile.email !== user.email))
+        (profile.name && profile.name !== user.name) ||
+        (profile.email && profile.email !== user.email)
       ) {
         await ctx.db.patch("users", user._id, profile);
 
@@ -38,8 +36,6 @@ export const persist = mutation({
       } as const;
     }
 
-    if (!canCreate)
-      throw new Error("Account unavailable during sign-in transition");
     const userId = await ctx.db.insert("users", {
       name: profile.name ?? "Anonymous",
       email: profile.email ?? "",
@@ -67,14 +63,5 @@ export const getCurrentUserAuthenticated = query({
   args: {},
   handler: async (ctx) => {
     return getMeDocument(ctx);
-  },
-});
-
-// @deprecated Use getCurrentUserForPersistence or getCurrentUserAuthenticated instead
-export const getCurrentUser = query({
-  args: {},
-  handler: async (ctx) => {
-    const { user } = await requireAccountIdentity(ctx);
-    return user;
   },
 });

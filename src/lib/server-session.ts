@@ -1,5 +1,5 @@
 import type { AuthClient, AuthState } from "./auth-client";
-import { clearAuthCallback, inviteKey, isAuthCallback } from "./rollout";
+import { clearAuthCallback, inviteKey, isAuthCallback } from "./auth-callback";
 
 type Session = AuthState & { accessToken: string };
 
