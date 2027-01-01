@@ -5,8 +5,8 @@ import { fileRoutes } from "filesystem-routing/vite";
 import { analyzer } from "vite-bundle-analyzer";
 import { workosClientId, productionUrl, previewUrl } from "./shared/workos";
 
-if (process.env.VERCEL_ENV === "preview")
-  process.env.VITE_CONVEX_URL = previewUrl;
+const isPreview = process.env.VERCEL_ENV === "preview";
+if (isPreview) process.env.VITE_CONVEX_URL = previewUrl;
 
 // Vercel runs this build before convex deploy publishes the backend.
 if (
@@ -21,6 +21,7 @@ if (
 }
 
 export default defineConfig({
+  define: { "import.meta.env.VERCEL_PREVIEW": JSON.stringify(isPreview) },
   resolve: {
     tsconfigPaths: true,
   },

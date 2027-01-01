@@ -41,7 +41,7 @@ export function AuthProvider(props: ParentProps) {
       try {
         const convexUrl = import.meta.env.VITE_CONVEX_URL;
         let nextClient: AuthClient;
-        if (convexUrl === productionUrl) {
+        if (convexUrl === productionUrl || import.meta.env.VERCEL_PREVIEW) {
           const { createServerSession } = await import("./server-session");
           if (disposed) return;
           nextClient = await createServerSession(onState);
