@@ -156,7 +156,7 @@ function ExpenseFeed(props: {
     const count = items().length;
     if (more()) return `${count} expenses loaded`;
     if (!count) return "No expenses match this view.";
-    return `${count} ${count === 1 ? "expense" : "expenses"} · End of list`;
+    return `${count} ${count === 1 ? "expense" : "expenses"}`;
   };
   const load = () => {
     if (props.busy || request() || !more()) return;

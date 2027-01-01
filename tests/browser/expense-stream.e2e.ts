@@ -44,7 +44,11 @@ test("rapid scrolling shares one request and changing filters retires it", async
   await page.evaluate(() =>
     window.dispatchEvent(new Event("fixture:resolve-search")),
   );
-  await expect(page.getByText(/End of list/)).toBeVisible();
+  await expect(
+    page.getByText(`${Math.ceil(expensePageSize / 2)} expenses`, {
+      exact: true,
+    }),
+  ).toBeVisible();
   await expect(page.getByRole("button", { name: /Expense \d/ })).toHaveCount(
     Math.ceil(expensePageSize / 2),
   );

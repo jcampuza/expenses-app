@@ -55,9 +55,7 @@ test("scrolling appends the next page and keeps cards when scrolling back", asyn
   await scrollPageIntoView(page, PAGE_SIZE);
   await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
   await expect(card(page, PAGE_SIZE * 2)).toBeVisible();
-  await expect(status(page)).toHaveText(
-    `${PAGE_SIZE * 2} expenses · End of list`,
-  );
+  await expect(status(page)).toHaveText(`${PAGE_SIZE * 2} expenses`);
   await expect(loadMore(page)).toHaveCount(0);
   await expect(trigger(page)).toHaveCount(0);
   await expectSearch(page, {
@@ -68,9 +66,7 @@ test("scrolling appends the next page and keeps cards when scrolling back", asyn
   await expect(card(page, 1)).toBeVisible();
   await expect(card(page, PAGE_SIZE + 1)).toHaveCount(1);
   await expect(card(page, PAGE_SIZE * 2)).toHaveCount(1);
-  await expect(status(page)).toHaveText(
-    `${PAGE_SIZE * 2} expenses · End of list`,
-  );
+  await expect(status(page)).toHaveText(`${PAGE_SIZE * 2} expenses`);
 });
 
 test("prefetches before the trigger reaches the viewport", async ({ page }) => {
@@ -126,9 +122,7 @@ test("Load more expenses falls back when IntersectionObserver is unavailable", a
   await loadMore(page).click();
   await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
   await expect(card(page, PAGE_SIZE * 2)).toBeVisible();
-  await expect(status(page)).toHaveText(
-    `${PAGE_SIZE * 2} expenses · End of list`,
-  );
+  await expect(status(page)).toHaveText(`${PAGE_SIZE * 2} expenses`);
   await expect(loadMore(page)).toHaveCount(0);
   await expectSearch(page, {
     paginationOpts: { numItems: PAGE_SIZE, cursor: SECOND_PAGE_CURSOR },
@@ -164,15 +158,13 @@ test("search and payer filters reset appended pages", async ({ page }) => {
   const search = page.getByLabel("Search expenses");
   await scrollPageIntoView(page, PAGE_SIZE);
   await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
-  await expect(status(page)).toHaveText(
-    `${PAGE_SIZE * 2} expenses · End of list`,
-  );
+  await expect(status(page)).toHaveText(`${PAGE_SIZE * 2} expenses`);
 
   await search.fill("Expense 02");
   await expect(card(page, 2)).toBeVisible();
   await expect(card(page, 1)).toHaveCount(0);
   await expect(card(page, PAGE_SIZE + 1)).toHaveCount(0);
-  await expect(status(page)).toHaveText("1 expense · End of list");
+  await expect(status(page)).toHaveText("1 expense");
   await expect(loadMore(page)).toHaveCount(0);
   await expectSearch(page, {
     ...FIRST_PAGE,
@@ -191,7 +183,7 @@ test("search and payer filters reset appended pages", async ({ page }) => {
   await expect(card(page, 1)).toBeVisible();
   await expect(card(page, 2)).toHaveCount(0);
   await expect(card(page, PAGE_SIZE + 1)).toHaveCount(0);
-  await expect(status(page)).toHaveText("13 expenses · End of list");
+  await expect(status(page)).toHaveText("13 expenses");
   await expect(loadMore(page)).toHaveCount(0);
   await expectSearch(page, { ...FIRST_PAGE, payer: "mine" });
 
@@ -255,7 +247,7 @@ test("pending You paid filter disables Load more until results land", async ({
   );
   await expect(card(page, 1)).toBeVisible();
   await expect(card(page, 2)).toHaveCount(0);
-  await expect(status(page)).toHaveText("13 expenses · End of list");
+  await expect(status(page)).toHaveText("13 expenses");
   await expect(loadMore(page)).toHaveCount(0);
 });
 
@@ -422,16 +414,14 @@ test("another participant changing the ledger drops appended pages and restarts 
   await expect(status(page)).toHaveText(`${PAGE_SIZE * 2} expenses loaded`);
 });
 
-test("deleting from an appended page returns to End of list and restores focus", async ({
+test("deleting from an appended page updates the total and restores focus", async ({
   page,
 }) => {
   await page.goto(`/tests/browser/index.html?paged=${PAGE_SIZE + 1}`);
   await expect(card(page, 1)).toBeVisible();
   await scrollPageIntoView(page, PAGE_SIZE);
   await expect(card(page, PAGE_SIZE + 1)).toBeVisible();
-  await expect(status(page)).toHaveText(
-    `${PAGE_SIZE + 1} expenses · End of list`,
-  );
+  await expect(status(page)).toHaveText(`${PAGE_SIZE + 1} expenses`);
   await expect(loadMore(page)).toHaveCount(0);
   page.once("dialog", (dialog) => {
     void dialog.accept();
@@ -445,7 +435,7 @@ test("deleting from an appended page returns to End of list and restores focus",
   await expect(card(page, PAGE_SIZE)).toHaveCount(1);
   await expect(page.getByLabel("Search expenses")).toBeFocused();
   await expect(loadMore(page)).toHaveCount(0);
-  await expect(status(page)).toHaveText(`${PAGE_SIZE} expenses · End of list`);
+  await expect(status(page)).toHaveText(`${PAGE_SIZE} expenses`);
 });
 
 test("empty results keep balance unchanged", async ({ page }) => {
