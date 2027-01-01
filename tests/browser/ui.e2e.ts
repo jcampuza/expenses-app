@@ -1,5 +1,26 @@
 import { expect, test } from "@playwright/test";
 
+test("editing a foreign expense keeps its original amount and currency", async ({
+  page,
+}) => {
+  await page.goto("/tests/browser/index.html?mxn");
+  await page.getByRole("button", { name: /Coffee/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit Expense" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel("Total Cost")).toHaveValue("150");
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("fixture:resolve-currencies")),
+  );
+  await expect(dialog.getByLabel("Currency")).toHaveValue("MXN");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).not.toBeVisible();
+  expect(
+    JSON.parse(await page.locator("#last-mutation").innerText()),
+  ).toMatchObject({
+    args: { totalCost: 150, currency: "MXN" },
+  });
+});
+
 test.beforeEach(async ({ page }) => {
   await page.goto("/tests/browser/index.html");
 });
