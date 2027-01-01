@@ -1,6 +1,6 @@
 ## Feature Ideas and Roadmap (Quick Dump)
 
-Context: Current app supports 1:1 connections, shared expenses, USD as canonical currency with stored exchange rates, Clerk auth, and Convex backend.
+Context: Current app supports 1:1 connections, shared expenses, USD as canonical currency with stored exchange rates, WorkOS auth, and Convex backend.
 
 ### High‑impact next steps (optimize current 1:1 model)
 

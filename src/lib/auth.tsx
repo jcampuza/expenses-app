@@ -9,22 +9,10 @@ import {
   type Accessor,
   type ParentProps,
 } from "solid-js";
+import { productionUrl, workosClientId } from "../../shared/workos";
 import { useConvex, useConvexAuth, useConvexAuthStatus } from "@/lib/convex";
-import {
-  dualClientId,
-  rehearsalUrl,
-  workosPreviewClientId,
-} from "../../shared/workos-preview";
 import type { AuthClient, AuthState } from "./auth-client";
-import {
-  clearAuthCallback,
-  isAuthCallback,
-  resolveAuthProvider,
-  subscribeRollout,
-  type AuthProviderName,
-  type RolloutMode,
-  type RolloutState,
-} from "./rollout";
+import { clearAuthCallback, isAuthCallback } from "./auth-callback";
 
 const signedOutState: AuthState = {
   sessionId: null,
@@ -40,52 +28,30 @@ export function AuthProvider(props: ParentProps) {
   const [state, setState] = createSignal<AuthState>(signedOutState);
   const [client, setClient] = createSignal<AuthClient | null>(null);
   const [loadFailed, setLoadFailed] = createSignal(false);
-  const [frozen, setFrozen] = createSignal(false);
-  const [reloadRequired, setReloadRequired] = createSignal(false);
-  const [workosPilot, setWorkosPilot] = createSignal(false);
-  const [confirmAccount, setConfirmAccount] = createSignal(false);
 
   onSettled(() => {
     let disposed = false;
     let loaded: AuthClient | undefined;
-    let stopRollout: (() => void) | undefined;
 
     const onState = (next: AuthState) => {
-      if (disposed || reloadRequired()) return;
-      // Confirm the pilot account or an unexpected in-place account switch.
-      const previous = untrack(state);
-      if (dualId && next.sessionId !== previous.sessionId) {
-        setConfirmAccount(
-          !!next.sessionId &&
-            (untrack(workosPilot) ||
-              (!!previous.user && previous.user.id !== next.user?.id)),
-        );
-      }
-      setState(next);
+      if (!disposed) setState(next);
     };
 
-    const convexUrl = import.meta.env.VITE_CONVEX_URL;
-    const previewClientId = workosPreviewClientId(convexUrl);
-    const dualId = dualClientId(convexUrl);
-    const loadClient = async (workosClientId: string | null) => {
-      if (dualId && !workosClientId && isAuthCallback()) clearAuthCallback();
-
+    const loadClient = async () => {
       try {
+        const convexUrl = import.meta.env.VITE_CONVEX_URL;
         let nextClient: AuthClient;
-        if (workosClientId && !previewClientId && convexUrl !== rehearsalUrl) {
+        if (convexUrl === productionUrl) {
           const { createServerSession } = await import("./server-session");
-          if (disposed || reloadRequired()) return;
+          if (disposed) return;
           nextClient = await createServerSession(onState);
-        } else if (workosClientId) {
-          const { createWorkOSClient } = await import("./workos");
-          if (disposed || reloadRequired()) return;
-          nextClient = await createWorkOSClient(workosClientId, onState, true);
         } else {
-          const { createClerkClient } = await import("./clerk");
-          if (disposed || reloadRequired()) return;
-          nextClient = await createClerkClient(onState);
+          const clientId = workosClientId(convexUrl);
+          const { createWorkOSClient } = await import("./workos");
+          if (disposed) return;
+          nextClient = await createWorkOSClient(clientId, onState, true);
         }
-        if (disposed || reloadRequired()) {
+        if (disposed) {
           nextClient.dispose();
           return;
         }
@@ -93,71 +59,19 @@ export function AuthProvider(props: ParentProps) {
         setClient(nextClient);
       } catch {
         if (isAuthCallback()) clearAuthCallback();
-        if (!disposed && !reloadRequired()) setLoadFailed(true);
+        if (!disposed) setLoadFailed(true);
       }
     };
 
-    const unloadForReload = (failed = false) => {
-      if (disposed || reloadRequired()) return;
-      if (isAuthCallback()) clearAuthCallback();
-      setLoadFailed(failed);
-      setReloadRequired(true);
-      stopRollout?.();
-      loaded?.dispose();
-      loaded = undefined;
-      setState(signedOutState);
-    };
-
-    if (!dualId) {
-      void loadClient(previewClientId);
-    } else {
-      let initial: { mode: RolloutMode; provider: AuthProviderName } | null =
-        null;
-
-      const handleRollout = (rollout: RolloutState) => {
-        if (disposed || reloadRequired()) return;
-
-        let provider: AuthProviderName;
-        try {
-          provider = resolveAuthProvider(
-            rollout.mode,
-            window.location.search,
-            window.sessionStorage,
-          );
-        } catch {
-          unloadForReload(true);
-          return;
-        }
-
-        if (!initial) {
-          initial = { mode: rollout.mode, provider };
-          setFrozen(rollout.frozen);
-          setWorkosPilot(rollout.mode === "pilot" && provider === "workos");
-          void loadClient(provider === "workos" ? dualId : null);
-          return;
-        }
-
-        if (initial.mode !== rollout.mode || initial.provider !== provider) {
-          unloadForReload();
-          return;
-        }
-        setFrozen(rollout.frozen);
-      };
-
-      stopRollout = subscribeRollout(convexUrl, handleRollout, () =>
-        unloadForReload(true),
-      );
-    }
+    void loadClient();
 
     return () => {
       disposed = true;
-      stopRollout?.();
       loaded?.dispose();
     };
   });
 
   const resolveClient = () => {
-    // A provider switch unmounts this subtree and requires a page reload.
     const current = untrack(client);
     if (!current) throw new Error("Auth client is not ready");
     return current;
@@ -171,98 +85,30 @@ export function AuthProvider(props: ParentProps) {
       }}
     >
       <Show
-        when={!reloadRequired()}
+        when={client()}
         fallback={
-          <div
-            role="alert"
-            class="relative container mx-auto flex grow flex-col items-center gap-4 p-12 text-center"
-          >
-            <p>
-              {loadFailed()
-                ? "We couldn't verify your sign-in options. Reload to try again."
-                : "Sign-in options changed. Reload to continue."}
-            </p>
-            <button
-              type="button"
-              class="underline"
-              onClick={() => window.location.reload()}
+          <div class="relative container mx-auto flex grow flex-col items-center p-12">
+            <Show
+              when={loadFailed()}
+              fallback={
+                <div class="h-10 w-10 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+              }
             >
-              Reload
-            </button>
+              <p role="alert">
+                We couldn't load sign-in. Please reload and try again.
+              </p>
+              <button
+                type="button"
+                class="mt-4 underline"
+                onClick={() => window.location.reload()}
+              >
+                Reload
+              </button>
+            </Show>
           </div>
         }
       >
-        <>
-          <Show when={workosPilot() && (!state().sessionId || loadFailed())}>
-            <a href="?auth=clerk" class="block text-center underline">
-              Return to Clerk sign-in
-            </a>
-          </Show>
-          <Show when={frozen()}>
-            <div
-              role="status"
-              class="fixed inset-x-0 bottom-0 z-50 border-t bg-accent p-3 text-center text-sm text-accent-foreground"
-            >
-              Read-only during maintenance. You can view expenses, but changes
-              are temporarily disabled.
-            </div>
-          </Show>
-          <Show
-            when={client()}
-            fallback={
-              <div class="relative container mx-auto flex grow flex-col items-center p-12">
-                <Show
-                  when={loadFailed()}
-                  fallback={
-                    <div class="h-10 w-10 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-                  }
-                >
-                  <p role="alert">
-                    We couldn't load sign-in. Please reload and try again.
-                  </p>
-                  <button
-                    type="button"
-                    class="mt-4 underline"
-                    onClick={() => window.location.reload()}
-                  >
-                    Reload
-                  </button>
-                </Show>
-              </div>
-            }
-          >
-            <Show
-              when={!confirmAccount()}
-              fallback={
-                <div class="container mx-auto flex grow flex-col items-center gap-4 p-12 text-center">
-                  <p>
-                    Continue as{" "}
-                    {state().user?.email ||
-                      state().user?.fullName ||
-                      "the signed-in user"}
-                    ?
-                  </p>
-                  <button
-                    type="button"
-                    class="underline"
-                    onClick={() => setConfirmAccount(false)}
-                  >
-                    Continue
-                  </button>
-                  <button
-                    type="button"
-                    class="underline"
-                    onClick={() => void resolveClient().signOut()}
-                  >
-                    Sign out
-                  </button>
-                </div>
-              }
-            >
-              {props.children}
-            </Show>
-          </Show>
-        </>
+        {props.children}
       </Show>
     </AuthContext>
   );

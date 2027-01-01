@@ -19,9 +19,6 @@
     "test:browser": "playwright test"
   },
   "dependencies": {
-    "@clerk/clerk-js": "6.50.6",
-    "@clerk/shared": "^4.55.0",
-    "@clerk/ui": "^1.48.0",
     "@solidjs/router": "2.0.1",
     "@solidjs/web": "2.0.5",
     "@workos-inc/authkit-js": "0.20.5",

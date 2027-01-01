@@ -1,12 +1,12 @@
 # ExpenseMate
 
-ExpenseMate is a Vite + Solid 2.0 single-page app that uses Clerk for authentication and Convex for backend data and realtime updates.
+ExpenseMate is a Vite + Solid 2.0 single-page app that uses WorkOS for authentication and Convex for backend data and realtime updates.
 
 ## Requirements
 
 - Bun (CI uses 1.4.5)
 - Node.js 24 for Oxlint and Vite
-- A Clerk application
+- A WorkOS application
 - A Convex deployment
 - A Vercel account for hosting
 
@@ -34,23 +34,24 @@ Copy `.env.example` to `.env.local` for local development and provide the requir
 
 ### Frontend build-time variables
 
-These values are embedded into the Vite build and must be present anywhere you run `bun run build`, including in the Vercel project's environment variables.
+These values are embedded into the Vite build and must be present anywhere you run `bun run build`, including in Vercel project environment variables.
 
 ```bash
-VITE_CLERK_PUBLISHABLE_KEY=
-VITE_CLERK_FRONTEND_API_URL=
 VITE_CONVEX_URL=
 ```
 
-### Other variables
+### Server variables
 
-These are CLI/server variables and are not embedded into the frontend bundle. Vercel uses `CONVEX_DEPLOY_KEY` to authenticate its Convex deployment.
+These are server-only and must never use a `VITE_` prefix or enter the frontend bundle.
 
 ```bash
-CLERK_SECRET_KEY=
-CONVEX_DEPLOY_KEY=
-CONVEX_DEPLOYMENT=
+WORKOS_APP_ORIGIN=
+WORKOS_CLIENT_ID=
+WORKOS_API_KEY=
+WORKOS_COOKIE_PASSWORD=
 ```
+
+Vercel also uses `CONVEX_DEPLOY_KEY` and `CONVEX_DEPLOYMENT` for CLI deployments.
 
 ## Build Modes
 
@@ -93,13 +94,16 @@ bun run dev:convex
 
 The `ws` override covers versions pinned by Convex and viem. The TypeScript parser and Solid lint plugin need newer `minimatch` and `parse5` versions respectively. Revisit the overrides when upgrading those packages and verify with `bun audit`.
 
-## WorkOS staging preview
+## Authentication
 
-For the production rollout, see the [Clerk → WorkOS cutover runbook](docs/workos-cutover.md).
+`shared/workos.ts` chooses the WorkOS auth flow from the Convex deployment URL:
 
-The `workos-preview` Vercel branch uses an isolated WorkOS-only backend, deployed separately. A second disposable deployment exercises the [dual-provider rehearsal](docs/workos-cutover.md#compatibility-rehearsal). Both are explicitly scoped in `shared/workos-preview.ts`. All other deployments still use Clerk.
+- The exact `productionUrl` deployment uses server sessions through `/api/auth`.
+- Approved non-production deployments use AuthKit JS with `devMode: true` and redirect to `/callback`.
 
-Register the exact branch origin for CORS and sign-out, and its `/callback` URL for sign-in. Configure the staging WorkOS JWT template with signed profile claims:
+Production requires `WORKOS_APP_ORIGIN`, `WORKOS_CLIENT_ID`, `WORKOS_API_KEY`, and an independent `WORKOS_COOKIE_PASSWORD`. Use separate credentials for staging, and use test data only there. The browser development client stores refresh tokens in local storage; never point production at staging credentials.
+
+Register the deployed origin for CORS and sign-out, and its `/callback` URL for sign-in. Configure the WorkOS JWT template with signed profile claims:
 
 ```jsonc
 {
@@ -111,8 +115,6 @@ Register the exact branch origin for CORS and sign-out, and its `/callback` URL 
 ```
 
 Google profiles may omit `user.name`. Convex combines the available name parts on the next authenticated profile sync. Account lookup always uses the authenticated token identifier.
-
-Use test data only. The staging browser client uses AuthKit development mode with local storage for refresh tokens. Replace that session strategy before production rollout.
 
 ## Production Build
 
@@ -130,41 +132,40 @@ bun run start
 
 ## Deployment
 
-The app deploys to Vercel as a static SPA. Clerk and Convex remain external services.
+The app deploys to Vercel as a static SPA. WorkOS and Convex remain external services.
 
 Frontend deployments are managed from the Vercel dashboard:
 
 - production deploys come from `main`
 - every other branch and pull request gets a Vercel preview deployment
-- build command is `bunx convex deploy --cmd 'bun run build' --cmd-url-env-var-name VITE_CONVEX_URL`, output directory is `dist/client`
+- production build command is `bunx convex deploy --cmd 'bun run build' --cmd-url-env-var-name VITE_CONVEX_URL`, output directory is `dist/client`
+- previews use the isolated `https://blessed-cuttlefish-661.convex.cloud` backend and do not run Convex auto-deploy
 - SPA fallback is handled by `vercel.json`, so direct loads of routes like `/dashboard` work
 - `vercel.json` also pins `framework` to `vite` so Vercel does not keep treating this as the previous TanStack Start app
 
-If an existing Vercel project still has a TanStack Start (or other SSR) framework preset, switch it to Vite or Other and set the output directory to `dist/client`. Preview deploys need the same `VITE_*` env vars as production.
+If an existing Vercel project still has a TanStack Start (or other SSR) framework preset, switch it to Vite or Other and set the output directory to `dist/client`. Preview deploys need `VITE_CONVEX_URL` for the isolated preview backend.
 
-Set `VITE_CLERK_PUBLISHABLE_KEY` and `VITE_CLERK_FRONTEND_API_URL` per environment in the Vercel project settings. The Convex deployment command supplies `VITE_CONVEX_URL` to the frontend build for the selected backend. Do not put `CLERK_SECRET_KEY` in the frontend build environment.
+Set all four `WORKOS_*` variables in Vercel Production only. Never put `WORKOS_API_KEY` or `WORKOS_COOKIE_PASSWORD` in the frontend build environment. `shared/workos.ts` rejects any deployment other than the exact `productionUrl` or approved non-production deployments.
 
-Set `CONVEX_DEPLOY_KEY` in Vercel with a production deploy key scoped to **Production** and a preview deploy key scoped to **Preview**. Preview builds use separate Convex backends for their branches. See the [Convex Vercel deployment guide](https://docs.convex.dev/production/hosting/vercel) for key setup and preview environment variables.
+Production uses `CONVEX_DEPLOY_KEY` scoped to **Production**; previews skip Convex deployment. See the [Convex Vercel deployment guide](https://docs.convex.dev/production/hosting/vercel) for key setup.
 
 `.github/workflows/build.yml` runs lint, typecheck, format check, tests, and build on pushes to `main` and pull requests. It does not deploy.
 
-The checked-in Vercel command runs the frontend build with the selected Convex URL, deploys the Convex functions after a successful build, and then lets Vercel publish the frontend. Keep `bun run build` as the frontend-only command for local builds and CI. Both expense forms require `expenses.getSharedExpenses` to return `user._id` alongside `user.name`; verify that field after deploying so frontend and backend versions stay compatible.
+The checked-in production Vercel command runs the frontend build with the production Convex URL, deploys the Convex functions after a successful build, and then lets Vercel publish the frontend. Preview builds skip Convex deploys. Keep `bun run build` as the frontend-only command for local builds and CI. Both expense forms require `expenses.getSharedExpenses` to return `user._id` alongside `user.name`; verify that field after deploying so frontend and backend versions stay compatible.
 
-## Production Cutover Checklist
+## Production Checklist
 
-Before switching traffic to a new deployment, verify:
+Before deploying production, verify:
 
-- `VITE_CLERK_PUBLISHABLE_KEY` points to the correct Clerk application
-- `VITE_CLERK_FRONTEND_API_URL` points to the correct Clerk frontend API/domain
-- `VITE_CONVEX_URL` points to the correct Convex production deployment
-- Clerk allows the Vercel hostname and final custom domain
-- Clerk sign-in and redirect URLs include the deployed frontend origin
+- `WORKOS_APP_ORIGIN` is the canonical origin without a trailing slash
+- `WORKOS_CLIENT_ID` and `WORKOS_API_KEY` come from the production WorkOS environment. Generate `WORKOS_COOKIE_PASSWORD` independently from at least 32 random bytes.
+- `VITE_CONVEX_URL` points to the production Convex deployment
+- WorkOS redirects are restricted to the canonical production origin
+- WorkOS redirect and post-logout URLs match the deployed origin (`/api/auth` and `/`)
 - direct loads of `/`, `/dashboard`, `/dashboard/connection/:connectionId`, and `/settings` work
 - Convex queries, mutations, and realtime updates work from the deployed origin
 
 ## Notes
 
 - This repository is a client-rendered Solid 2.0 SPA, not a SolidStart SSR app.
-- The Vercel deployment only serves static assets and the SPA fallback; all backend logic lives in Convex.
-</content>
-</invoke>
+- The Vercel deployment only serves static assets, the `/api/auth` server session endpoint, and the SPA fallback; all backend logic lives in Convex.

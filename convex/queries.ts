@@ -69,17 +69,31 @@ export async function getUserExpenseRows(
     .collect();
 }
 
+// Compensate for floating-point error before formatting fractional-cent splits.
+// Both views must sum the same amounts even when their display order differs.
+export function sumBalances(amounts: Iterable<number>) {
+  let total = 0;
+  let correction = 0;
+  for (const amount of amounts) {
+    const next = total + amount;
+    correction +=
+      Math.abs(total) >= Math.abs(amount)
+        ? total - next + amount
+        : amount - next + total;
+    total = next;
+  }
+  return total + correction;
+}
+
 export function sharedBalanceFromExpenseRows(
   userAExpenses: Doc<"user_expenses">[],
   userBExpenseIds: ReadonlySet<Id<"expenses">>,
 ) {
-  let totalBalance = 0;
-  for (const userExpense of userAExpenses) {
-    if (userBExpenseIds.has(userExpense.expenseId)) {
-      totalBalance += userExpense.amountPaid - userExpense.amountOwed;
-    }
-  }
-  return totalBalance;
+  return sumBalances(
+    userAExpenses
+      .filter((row) => userBExpenseIds.has(row.expenseId))
+      .map((row) => row.amountPaid - row.amountOwed),
+  );
 }
 
 export async function findConnectionBetweenUsers(
@@ -165,7 +179,7 @@ export async function getUsersSharedExpenses(
   });
 
   // Calculate total balance: positive means userA is owed money, negative means userA owes money
-  const totalBalance = shared.reduce((sum, item) => sum + item.userABalance, 0);
+  const totalBalance = sumBalances(shared.map((item) => item.userABalance));
 
   return {
     items: shared.map((item) => ({

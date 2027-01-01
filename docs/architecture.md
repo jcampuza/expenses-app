@@ -2,19 +2,19 @@
 
 ### Overview
 
-ExpenseMate is a Vite single-page app built with Solid 2.0 and a Convex backend. It lets authenticated users create “connections” (1:1 pairs), log shared expenses (optionally in foreign currencies), and see per-connection balances in USD. Authentication is handled by Clerk. Currency conversion is performed using daily exchange rates stored in Convex.
+ExpenseMate is a Vite single-page app built with Solid 2.0 and a Convex backend. It lets authenticated users create “connections” (1:1 pairs), log shared expenses (optionally in foreign currencies), and see per-connection balances in USD. Authentication is handled by WorkOS. Currency conversion is performed using daily exchange rates stored in Convex.
 
 ### Tech Stack
 
 - **Frontend**: Vite, Solid 2.0, `@solidjs/vite-plugin` (SPA start mode), `@solidjs/router` file routes, Tailwind CSS 4
-- **Auth**: Clerk 6 and its modular `@clerk/ui`, wrapped in `src/lib/clerk.tsx`. The `no-rhc` entry points omit unused Clerk billing and Coinbase integrations; authentication modals load their UI chunks on demand.
+- **Auth**: WorkOS through a production server session endpoint at `/api/auth` and AuthKit JS (`@workos-inc/authkit-js`) for approved non-production deployments, wrapped in `src/lib/workos.ts` and `src/lib/server-session.ts`. `shared/workos.ts` selects the flow from the Convex deployment URL.
 - **Backend**: Convex (functions, database, crons)
 - **Data fetching**: `ConvexClient` from `convex/browser` plus a thin Solid 2 adapter in `src/lib/convex.ts`
 - **Language/Tooling**: TypeScript, ESLint, Prettier, Bun
 
 ### Session and rendering boundaries
 
-`ConvexSessionProvider` owns one Convex client and component tree per Clerk session ID. Token refreshes retain that tree. Logout or switching sessions closes the old client and disposes its snapshots and form state. Query snapshot keys use Convex function names and serialized Convex values; a live `null` is authoritative.
+`ConvexSessionProvider` owns one Convex client and component tree per WorkOS session ID. Token refreshes retain that tree. Logout or switching sessions closes the old client and disposes its snapshots and form state. Production uses sealed, rotating server session cookies; non-production uses AuthKit JS development mode with local storage and `/callback`. Query snapshot keys use Convex function names and serialized Convex values; a live `null` is authoritative.
 
 Expense lists key rows by expense ID. Search filtering and the Fuse index are memoized separately, and edit forms own their draft values so server updates cannot reset unsaved input. Dialogs use native `showModal()` for focus containment and background inertness.
 
@@ -22,13 +22,13 @@ Run `bun run test:browser` after `bunx playwright install chromium` to check mod
 
 ### Backend linting and scale
 
-Convex environment variables are declared in `convex/convex.config.ts` and read through the generated `env` export. Run `bunx convex codegen` after changing these declarations. Clerk's issuer URL is required; the FX key remains optional at deployment and is checked when the exchange-rate action runs.
+Convex environment variables are declared in `convex/convex.config.ts` and read through the generated `env` export. Run `bunx convex codegen` after changing these declarations. WorkOS issuer and JWKS settings come from the deployment-specific client selection; the FX key remains optional at deployment and is checked when the exchange-rate action runs.
 
 Type-aware Convex linting checks access control and flags new collection scans. Existing scans that produce complete financial balances or process all invitations have documented, local exceptions. Scaling them requires maintained balance aggregates and resumable invitation batches; replacing them with a truncated `take()` would change correctness. TypeScript remains on 5.9 because the installed typescript-eslint release does not support TypeScript 7.
 
 ### High-level Flow
 
-1. User signs in with Clerk. On protected routes, we persist/update the user in Convex.
+1. User signs in with WorkOS. On protected routes, we persist/update the user in Convex.
 2. Users create connections (via invitations) to pair with another user.
 3. Within a connection, either user records an expense. If the expense currency is not USD, it is converted to USD using the latest stored exchange rate.
 4. The app stores line items for each participant in `user_expenses`, enabling per-user balances and connection totals.
@@ -38,7 +38,7 @@ Type-aware Convex linting checks access control and flags new collection scans. 
 
 ```
 convex/                 # Convex backend: schema, functions, crons, auth
-  auth.config.ts        # Convex auth provider config (Clerk)
+  auth.config.ts        # Convex auth provider config (WorkOS issuer + JWKS)
   crons.ts              # Daily jobs (exchange rates, invitation cleanup)
   exchangeRates.ts      # Fetch/store rates; queries for supported currencies
   expenses.ts           # Expense CRUD and conversion logic
@@ -54,7 +54,7 @@ src/
   routes/               # File routes (landing, invite, authenticated app)
   components/           # UI components (Header, Footer, UI primitives)
   hooks/                # Client hooks (toasts, scroll direction)
-  lib/                  # Convex adapter, Clerk wrapper, persist-user, utilities
+  lib/                  # Convex adapter, WorkOS wrapper/session, persist-user, utilities
 ```
 
 ## Data Model (Convex)
@@ -77,7 +77,7 @@ Notes:
 
 ### Auth and User
 
-- `user.persist`: Creates/updates the `users` record based on Clerk identity.
+- `user.persist`: Creates/updates the `users` record based on the authenticated WorkOS identity (token identifier and signed profile claims).
 - `user.getCurrentUserForPersistence`: Returns the user or `null` to drive persistence.
 - `user.getCurrentUserAuthenticated`: Throws if unauthenticated; used on protected pages.
 
@@ -122,14 +122,14 @@ Defined in `convex/crons.ts`:
 
 - File routes live under `src/routes` and are served through `virtual:file-routes` + `@solidjs/router`.
 - `/` and `/invite/:token` are public. Authenticated pages nest under the pathless `(app)` layout.
-- Authenticated rendering waits on Clerk + Convex JWT auth, then the persist-user gate in `src/lib/persist-user.tsx`.
+- Authenticated rendering waits on WorkOS + Convex JWT auth, then the persist-user gate in `src/lib/persist-user.tsx`.
 
 ### Providers and Data Fetching
 
 - `src/App.tsx` wires up:
-  - ClerkProvider (auth)
+  - AuthProvider (WorkOS server session or AuthKit JS)
   - ConvexProvider (`ConvexClient`)
-  - ConvexClerkAuth (`setAuth` with the Clerk Convex JWT template)
+  - ConvexAuth (`setAuth` with the signed WorkOS JWT template)
   - PersistGate (ensure a Convex user row exists)
 - Queries use `createQuery` (live `onUpdate` subscriptions) and render with `<Loading>` / `<Errored>` / `isPending`.
 - Mutations use `createMutation` plus `createPendingFn` for button pending/error/toast state.
@@ -142,8 +142,9 @@ Defined in `convex/crons.ts`:
 
 ## Authentication & Authorization
 
-- Clerk is initialized in the client via `src/lib/clerk.tsx`.
-- Server-side Convex functions check `ctx.auth.getUserIdentity()`; helper `getMeDocument` fetches the corresponding `users` row and throws on missing identity.
+- `shared/workos.ts` selects authentication by Convex deployment URL. The exact `productionUrl` uses server sessions through `/api/auth` with sealed cookies; approved non-production deployments use AuthKit JS with `devMode: true` and `/callback`.
+- The WorkOS JWT template signs `email`, `name`, `given_name`, and `family_name`. Convex combines available name parts when Google omits `user.name`; account lookup uses the authenticated token identifier.
+- Server-side Convex functions check `ctx.auth.getUserIdentity()`; helper `getMeDocument` fetches the corresponding `users` row and throws on missing identity. `convex/auth.config.ts` validates the WorkOS issuer and JWKS for the selected deployment.
 - Invitations and expense mutations validate that the current user belongs to the referenced connection.
 
 ## Environment & Configuration
@@ -151,14 +152,18 @@ Defined in `convex/crons.ts`:
 Set these environment variables (local and deployment):
 
 - `VITE_CONVEX_URL` – Convex deployment URL.
-- `VITE_CLERK_PUBLISHABLE_KEY` – Clerk publishable key.
-- `CLERK_DOMAIN` (or `VITE_CLERK_DOMAIN` for client) – Clerk frontend API domain (used by `convex/auth.config.ts`).
+- `WORKOS_APP_ORIGIN` – canonical origin, no trailing slash (server only).
+- `WORKOS_CLIENT_ID` – WorkOS client ID (server only in production).
+- `WORKOS_API_KEY` – WorkOS API key (server only).
+- `WORKOS_COOKIE_PASSWORD` – sealed-session cookie password, at least 32 random bytes (server only).
 - `FX_RATES_API_KEY` – API key for exchange rate provider.
+
+Vercel Production requires all four `WORKOS_*` settings. Preview deployments use the isolated `https://blessed-cuttlefish-661.convex.cloud` staging backend and do not run Convex auto-deploy. Never use staging credentials in production or point production at the staging backend.
 
 Build/Deploy:
 
 - Frontend builds run through `vite.config.ts` (`solid({ start: true })`).
-- The static build output in `dist/client` is hosted on Vercel.
+- The static build output in `dist/client` is hosted on Vercel, with `/api/auth` on the same origin for production sessions.
 
 ## Scripts & Local Development
 
@@ -169,7 +174,7 @@ Build/Deploy:
 ## Testing
 
 - Category suggestion tests live in `src/lib/categories.test.ts`.
-- Convex adapter tests live in `src/lib/convex.test.ts`. Run with `bun test`.
+- Convex adapter tests live in `src/lib/convex.test.ts`; auth endpoint tests live in `src/lib/auth-endpoint.test.ts`. Run with `bun test`.
 
 ## Performance and Data Integrity Notes
 
