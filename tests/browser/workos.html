@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>WorkOS fixture</title>
+  </head>
+  <body>
+    <pre id="state"></pre>
+    <pre id="token"></pre>
+    <button id="signin" disabled>Sign in</button>
+    <button id="signout" disabled>Sign out</button>
+    <button id="get-token" disabled>Get token</button>
+    <script type="module">
+      import { createWorkOSClient } from "/src/lib/workos.ts";
+      const state = document.querySelector("#state");
+      const token = document.querySelector("#token");
+      const client = await createWorkOSClient(
+        "client_test",
+        (value) => (state.textContent = JSON.stringify(value)),
+      );
+      for (const id of ["signin", "signout", "get-token"])
+        document.querySelector(`#${id}`).disabled = false;
+      document.querySelector("#signin").onclick = () => client.signIn();
+      document.querySelector("#signout").onclick = () => void client.signOut();
+      document.querySelector("#get-token").onclick = async () =>
+        (token.textContent = JSON.stringify(await client.getToken(false)));
+    </script>
+  </body>
+</html>

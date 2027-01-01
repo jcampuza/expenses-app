@@ -47,7 +47,7 @@ import { createMutation, createQuery } from "@/lib/convex";
 import { createPendingFn } from "@/lib/pending";
 import { Id } from "@convex/_generated/dataModel";
 import { api } from "@convex/_generated/api";
-import { useUser } from "@/lib/clerk";
+import { useUser } from "@/lib/auth";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Icon } from "@/components/icons";
 
@@ -77,16 +77,7 @@ export default function SettingsPage() {
             </div>
             <div class="space-y-2">
               <Label for="email">Email</Label>
-              <Input
-                id="email"
-                type="email"
-                value={
-                  current().emailAddresses[0]?.emailAddress ??
-                  current().primaryEmailAddress?.emailAddress ??
-                  ""
-                }
-                disabled
-              />
+              <Input id="email" type="email" value={current().email} disabled />
             </div>
 
             <div class="flex flex-col gap-4">

@@ -1,7 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "vite",
-  "buildCommand": "bunx convex deploy --cmd 'bun run build' --cmd-url-env-var-name VITE_CONVEX_URL",
+  "buildCommand": "if [ \"$VERCEL_ENV:$VERCEL_GIT_COMMIT_REF\" = preview:workos-preview ]; then VITE_CONVEX_URL=https://blessed-cuttlefish-661.convex.cloud bun run build; else bunx convex deploy --cmd 'bun run build' --cmd-url-env-var-name VITE_CONVEX_URL; fi",
   "outputDirectory": "dist/client",
   "redirects": [
     { "source": "/favicon.ico", "destination": "/icon.png", "permanent": true }

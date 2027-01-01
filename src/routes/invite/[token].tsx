@@ -5,7 +5,7 @@ import { api } from "@convex/_generated/api";
 import { PublicLayout } from "@/components/PublicLayout";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/icons";
-import { SignedIn, SignedOut, SignInButton } from "@/lib/clerk";
+import { SignedIn, SignedOut, SignInButton } from "@/lib/auth";
 import { createMutation, createQuery } from "@/lib/convex";
 import { createPendingFn } from "@/lib/pending";
 
@@ -24,7 +24,7 @@ export default function InvitePage() {
             <p class="text-muted-foreground">
               Sign in to accept this invitation and start sharing expenses.
             </p>
-            <SignInButton mode="modal">
+            <SignInButton>
               <Button size="lg">Sign in to continue</Button>
             </SignInButton>
           </div>
