@@ -1,4 +1,9 @@
-import { WorkOS } from "@workos-inc/node";
+import {
+  WorkOS,
+  OauthException,
+  type AuthenticationResponse,
+} from "@workos-inc/node";
+import { sealData } from "iron-session";
 import { createHmac } from "node:crypto";
 import { previewUrl, workosClientId } from "../shared/workos.js";
 
@@ -13,9 +18,7 @@ function authConfig(url: URL) {
     const password = process.env.WORKOS_PREVIEW_COOKIE_PASSWORD;
     if (
       !hosts.includes(url.host) ||
-      !/^expenses-app-[a-z0-9-]+-jcampuzas-projects\.vercel\.app$/.test(
-        url.host,
-      ) ||
+      !/^expenses-[a-z0-9-]+-jcampuzas-projects\.vercel\.app$/.test(url.host) ||
       !password ||
       password.length < 32 ||
       process.env.WORKOS_API_KEY
@@ -44,6 +47,64 @@ function authConfig(url: URL) {
   )
     return;
   return { origin, clientId, key, cookiePassword };
+}
+
+// The Node SDK requires an API key for automatic sealing. In public-client
+// mode seal the same session fields using the AuthKit iron-session format.
+function sealPreview(
+  {
+    accessToken,
+    refreshToken,
+    user,
+    organizationId,
+    authenticationMethod,
+    impersonator,
+  }: AuthenticationResponse,
+  password: string,
+) {
+  return sealData(
+    {
+      accessToken,
+      refreshToken,
+      user,
+      organizationId,
+      authenticationMethod,
+      impersonator,
+    },
+    { password, ttl: sessionLifetime },
+  );
+}
+
+async function rotatePreview(
+  auth: WorkOS["userManagement"],
+  sessionData: string,
+  cookiePassword: string,
+  clientId: string,
+) {
+  const previous = await auth.getSessionFromCookie({
+    sessionData,
+    cookiePassword,
+  });
+  if (!previous?.refreshToken)
+    return { authenticated: false, retryable: false } as const;
+  try {
+    const response = await auth.authenticateWithRefreshToken({
+      clientId,
+      refreshToken: previous.refreshToken,
+      organizationId: previous.organizationId,
+    });
+    return {
+      authenticated: true,
+      sealedSession: await sealPreview(response, cookiePassword),
+    } as const;
+  } catch (error) {
+    return {
+      authenticated: false,
+      retryable: !(
+        error instanceof OauthException && error.error === "invalid_grant"
+      ),
+    } as const;
+  }
 }
 
 // The client only receives a short-lived access token for Convex. The sealed
@@ -84,12 +145,15 @@ export async function handleAuth(request: Request) {
       set(flowKey, "", 0);
       const code = url.searchParams.get("code");
       if (code) {
-        const { sealedSession } = await auth.authenticateWithCode({
+        const response = await auth.authenticateWithCode({
           clientId,
           code,
           codeVerifier,
-          session: { sealSession: true, cookiePassword },
+          session: key ? { sealSession: true, cookiePassword } : undefined,
         });
+        const sealedSession = key
+          ? response.sealedSession
+          : await sealPreview(response, cookiePassword);
         if (!sealedSession) return fail(502);
         set(sessionKey, sealedSession, sessionLifetime);
       }
@@ -126,7 +190,9 @@ export async function handleAuth(request: Request) {
     const session = auth.loadSealedSession({ sessionData, cookiePassword });
     let result = await session.authenticate();
     if (action === "refresh" || !result.authenticated) {
-      const refreshed = await session.refresh();
+      const refreshed = key
+        ? await session.refresh()
+        : await rotatePreview(auth, sessionData, cookiePassword, clientId);
       if (!refreshed.authenticated) {
         if (refreshed.retryable) return fail(503);
         set(sessionKey, "", 0);

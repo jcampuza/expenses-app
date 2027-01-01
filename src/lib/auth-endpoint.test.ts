@@ -139,7 +139,7 @@ test("POST login starts PKCE and stores state and verifier in an HttpOnly cookie
 
 test("preview PKCE accepts only the current deployment and branch, with staging credentials", async () => {
   const branch = "expenses-app-git-testing-jcampuzas-projects.vercel.app";
-  const deployment = "expenses-app-abc123-jcampuzas-projects.vercel.app";
+  const deployment = "expenses-abc123-jcampuzas-projects.vercel.app";
   process.env.VERCEL_ENV = "preview";
   process.env.VERCEL_BRANCH_URL = branch;
   process.env.VERCEL_URL = deployment;
