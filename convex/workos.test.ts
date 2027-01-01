@@ -1,8 +1,13 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
 import { afterEach, expect, test, vi } from "vitest";
-import { productionUrl, workosClientId, workosIssuer } from "../shared/workos";
-import { api } from "./_generated/api";
+import {
+  mcpTrialUrl,
+  productionUrl,
+  workosClientId,
+  workosIssuer,
+} from "../shared/workos";
+import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
 
@@ -112,6 +117,26 @@ async function seed(t: T) {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+});
+
+test("delegated balances resolve only the deployment's exact subject and match the dashboard", async () => {
+  const t = makeTest();
+  const { alice, bob } = await seed(t);
+  vi.stubEnv("CONVEX_CLOUD_URL", mcpTrialUrl);
+  expect(
+    await t.query(internal.mcp.balances, { subject: "user_alice" }),
+  ).toBeNull();
+  vi.stubEnv("CONVEX_CLOUD_URL", productionUrl);
+  for (const [client, subject] of [
+    [alice, "user_alice"],
+    [bob, "user_bob"],
+  ] as const) {
+    const dashboard = await client.query(api.connections.getConnectedUsers, {});
+    expect(await t.query(internal.mcp.balances, { subject })).toEqual(
+      dashboard.map(({ name, totalBalance }) => ({ name, totalBalance })),
+    );
+  }
+  expect((await t.fetch("/balances")).status).toBe(404);
 });
 
 test("auth config trusts only the production WorkOS issuer", async () => {

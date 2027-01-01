@@ -19,6 +19,7 @@
     "test:browser": "playwright test"
   },
   "dependencies": {
+    "@modelcontextprotocol/server": "2.6.0",
     "@solidjs/router": "2.0.1",
     "@solidjs/web": "2.0.5",
     "@workos-inc/authkit-js": "0.20.5",
@@ -28,7 +29,9 @@
     "convex": "1.51.2",
     "convex-helpers": "0.1.139",
     "fuse.js": "^7.5.0",
+    "jose": "6.3.1",
     "lucide": "1.90.0",
+    "mcp-handler": "2.6.0",
     "solid-js": "2.0.5",
     "tailwind-merge": "3.7.3",
     "uqr": "^0.1.3",

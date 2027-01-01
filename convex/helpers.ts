@@ -15,13 +15,17 @@ export const requireIdentity = async (
 
 export async function requireAccountIdentity(ctx: QueryCtx) {
   const identity = await requireIdentity(ctx);
-  const user = await ctx.db
+  const user = await findAccount(ctx, identity.tokenIdentifier);
+  return { identity, user };
+}
+
+export function findAccount(ctx: QueryCtx, tokenIdentifier: string) {
+  return ctx.db
     .query("users")
     .withIndex("by_token_identifier", (q) =>
-      q.eq("tokenIdentifier", identity.tokenIdentifier),
+      q.eq("tokenIdentifier", tokenIdentifier),
     )
     .unique();
-  return { identity, user };
 }
 
 export const getMeDocument = async (ctx: QueryCtx) => {
