@@ -1,19 +1,7 @@
-import { requireIdentity } from "./helpers";
+import { getMeDocument, requireAccountIdentity } from "./helpers";
 import { v } from "convex/values";
 import { profileFields } from "../shared/profile";
-import { mutation, query, QueryCtx, MutationCtx } from "./_generated/server";
-
-const getUserByTokenIdentifier = async (
-  ctx: QueryCtx | MutationCtx,
-  tokenIdentifier: string,
-) => {
-  return await ctx.db
-    .query("users")
-    .withIndex("by_token_identifier", (q) =>
-      q.eq("tokenIdentifier", tokenIdentifier),
-    )
-    .unique();
-};
+import { mutation, query } from "./_generated/server";
 
 export const persist = mutation({
   args: {},
@@ -26,18 +14,15 @@ export const persist = mutation({
     ),
   },
   handler: async (ctx) => {
-    const identity = await requireIdentity(
-      ctx,
-      "Called storeUser without authentication present",
-    );
-
-    const user = await getUserByTokenIdentifier(ctx, identity.tokenIdentifier);
+    const { identity, user, canCreate, frozen } =
+      await requireAccountIdentity(ctx);
     const profile = profileFields(identity);
 
     if (user !== null) {
       if (
-        (profile.name && profile.name !== user.name) ||
-        (profile.email && profile.email !== user.email)
+        !frozen &&
+        ((profile.name && profile.name !== user.name) ||
+          (profile.email && profile.email !== user.email))
       ) {
         await ctx.db.patch("users", user._id, profile);
 
@@ -53,6 +38,8 @@ export const persist = mutation({
       } as const;
     }
 
+    if (!canCreate)
+      throw new Error("Account unavailable during sign-in transition");
     const userId = await ctx.db.insert("users", {
       name: profile.name ?? "Anonymous",
       email: profile.email ?? "",
@@ -70,15 +57,7 @@ export const persist = mutation({
 export const getCurrentUserForPersistence = query({
   args: {},
   handler: async (ctx) => {
-    const identity = await requireIdentity(
-      ctx,
-      "Called getCurrentUserForPersistence without authentication present",
-    );
-
-    const user = await getUserByTokenIdentifier(ctx, identity.tokenIdentifier);
-
-    // Return null for non-existent users instead of throwing an error
-    // This allows the hook to properly detect new users and create them
+    const { user } = await requireAccountIdentity(ctx);
     return user;
   },
 });
@@ -87,15 +66,7 @@ export const getCurrentUserForPersistence = query({
 export const getCurrentUserAuthenticated = query({
   args: {},
   handler: async (ctx) => {
-    const identity = await requireIdentity(ctx, "Not authenticated");
-
-    const user = await getUserByTokenIdentifier(ctx, identity.tokenIdentifier);
-
-    if (!user) {
-      throw new Error("User not found in database");
-    }
-
-    return user;
+    return getMeDocument(ctx);
   },
 });
 
@@ -103,15 +74,7 @@ export const getCurrentUserAuthenticated = query({
 export const getCurrentUser = query({
   args: {},
   handler: async (ctx) => {
-    const identity = await requireIdentity(
-      ctx,
-      "Called getCurrentUser without authentication present",
-    );
-
-    const user = await getUserByTokenIdentifier(ctx, identity.tokenIdentifier);
-
-    // Return null for non-existent users instead of throwing an error
-    // This allows the hook to properly detect new users and create them
+    const { user } = await requireAccountIdentity(ctx);
     return user;
   },
 });

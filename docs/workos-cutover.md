@@ -2,7 +2,7 @@
 
 **Status: proposed.** [Draft PR #45](https://github.com/jcampuza/expenses-app/pull/45) is a staging experiment. Keep production on Clerk until the readiness checks below pass.
 
-**Order:** deploy compatibility with Clerk still active → link production identities → test a small group → switch sign-in → retire Clerk in a later release. No expense import is needed. The switch can be a runtime setting; build that capability first. The current branch cannot do this yet.
+**Order:** deploy compatibility with Clerk still active → link production identities → test a small group → switch sign-in → retire Clerk in a later release. No expense import is needed. The runtime switch is implemented for an isolated rehearsal only.
 
 | Stage                 | Sign-in shown                                | Which identities can access existing data?                                         | Safe way back                               |
 | --------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------- |
@@ -19,6 +19,22 @@
 **Keep every existing `users._id` and its Clerk identifier through rollback.** Add a second way to resolve the same user. Do not rebuild connections, recalculate currency conversions, copy preview IDs, or rewrite financial records. Disconnecting accounts can delete shared history.
 
 The preview demonstrated two Google sessions, invitation acceptance, 35 copied development expenses, matching opposite balances, and real-time edits. It used fresh users, staging Google credentials and browser development mode. It did not test production cookies, a Clerk-to-WorkOS link on an existing user, or rollback.
+
+## Compatibility rehearsal
+
+`bun run test` runs the repeatable [Convex integration tests](../convex/rollout.test.ts) with synthetic identities, including USD/MXN expenses, pilot restrictions, duplicate prevention, writes after cutover and rollback. These tests exercise authorization after token verification. They do not prove Google OAuth linking or real production token verification.
+
+The hosted rehearsal used a separate expiring Convex preview with simulated identities and a local browser connected to its live policy. The populated WorkOS preview stays independent. To repeat on a new disposable preview, update `rehearsalUrl` in [the deployment allowlist](../shared/workos-preview.ts), configure its development Clerk issuer, deploy with a key scoped to that preview, and point the local frontend at the same URL. Never reuse this staging entry for production: it enables development token storage.
+
+Operator sequence on the disposable backend (use the Convex dashboard with the deployment selected; `deploymentUrl` must equal its exact cloud URL):
+
+1. Start in Clerk mode. Seed synthetic users through `user:persist`, create a connection and expense, then record user IDs and balances. `rollout:current` exposes only mode and maintenance status.
+2. Call internal `rollout:set` with `{deploymentUrl, mode: "clerk", frozen: true, pilots: []}`. Confirm writes fail and reads still work.
+3. Call internal `identityMigration:migrate` with `{deploymentUrl, apply: false, links}`. Each entry is `{userId, clerkTokenIdentifier, workosTokenIdentifier}` using the exact issuer-qualified identifiers. Supply every user once (maximum 100). Review ownership independently: the tool checks consistency but cannot detect two valid WorkOS subjects assigned to the wrong people. Keep the manifest private. Set `apply: true` only after review. Repeat the dry run: `inserted` must be zero and `unchanged` must equal the user count.
+4. While frozen, set `mode: "pilot"` with an explicit nonempty `pilots` array of linked Convex user IDs. Open `/?auth=workos` in a test tab; `/?auth=clerk` returns to Clerk. Check access for a pilot and denial for a non-pilot. The query parameter chooses a client only. Switch to `mode: "workos"` with `pilots: []`, then unfreeze in a separate call. Record a test expense.
+5. Roll back with `mode: "clerk", frozen: true, pilots: []`. This blocks all WorkOS links immediately. Verify the new expense through Clerk before unfreezing. Rollback retains links and existing users. **New registrations stay paused even after rollback** while links exist. Plan an explicit recovery or cleanup release before reopening registration.
+
+Open tabs prompt for reload when the mode changes. This does not revoke provider sessions. Before production, test revocation, fresh sign-in and recovery from a canceled callback with the actual production cookie configuration.
 
 ## 1. Prepare production without switching traffic
 

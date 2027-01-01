@@ -11,6 +11,7 @@ const inviteKey = "expensemate:pending-invite";
 export async function createWorkOSClient(
   clientId: string,
   onState: (state: AuthState) => void,
+  devMode: boolean,
 ): Promise<AuthClient> {
   const callback = /^\/callback\/?$/.test(location.pathname);
   let stopped = false;
@@ -20,7 +21,7 @@ export async function createWorkOSClient(
     onState({ sessionId: null, user: null });
   };
   const client = await createClient(clientId, {
-    devMode: true,
+    devMode,
     redirectUri: `${location.origin}/callback`,
     onRefresh({ accessToken, user }) {
       if (stopped) return;

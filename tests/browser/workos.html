@@ -17,6 +17,7 @@
       const client = await createWorkOSClient(
         "client_test",
         (value) => (state.textContent = JSON.stringify(value)),
+        true,
       );
       for (const id of ["signin", "signout", "get-token"])
         document.querySelector(`#${id}`).disabled = false;

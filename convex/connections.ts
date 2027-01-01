@@ -140,7 +140,7 @@ export const deleteConnection = mutation({
   args: { connectionId: v.id("user_connections") },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const me = await getMeDocument(ctx);
+    const me = await getMeDocument(ctx, "write");
 
     // Get the connection to verify the user is part of it
     const connection = await ctx.db.get("user_connections", args.connectionId);

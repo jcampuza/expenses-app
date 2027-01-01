@@ -14,6 +14,7 @@ import { api } from "@convex/_generated/api";
 import type { Id } from "@convex/_generated/dataModel";
 import { createMutation, createQuery, useConvexAuth } from "@/lib/convex";
 import { AuthSpinner } from "@/components/LoadingComponent";
+import { useAuth } from "@/lib/auth";
 import {
   derivePersistAuth,
   type PersistUserAuth,
@@ -36,6 +37,7 @@ function toError(error: unknown) {
 }
 
 export function PersistGate(props: ParentProps) {
+  const { signOut } = useAuth();
   const convexAuth = useConvexAuth();
   const persist = createMutation(api.user.persist);
   const user = createQuery(api.user.getCurrentUserForPersistence, () =>
@@ -130,8 +132,16 @@ export function PersistGate(props: ParentProps) {
                   We couldn't finish setting up your account.
                 </p>
                 <p class="text-sm text-muted-foreground">
-                  Refresh and try signing in again.
+                  Try your original sign-in account. If access is still
+                  unavailable, contact support.
                 </p>
+                <button
+                  type="button"
+                  class="underline"
+                  onClick={() => void signOut()}
+                >
+                  Sign out
+                </button>
               </div>
             </Show>
           }

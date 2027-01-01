@@ -6,6 +6,7 @@ import {
 } from "./_generated/server";
 import { v } from "convex/values";
 import { getMeDocument } from "./helpers";
+import { writesFrozen } from "./rollout";
 import { findConnectionBetweenUsers } from "./queries";
 
 function generateInvitationToken() {
@@ -38,7 +39,7 @@ export const getInvitationLink = mutation({
     invitationLink: v.string(),
   }),
   handler: async (ctx) => {
-    const me = await getMeDocument(ctx);
+    const me = await getMeDocument(ctx, "write");
 
     if (!me) {
       throw new Error("Inviter not found");
@@ -68,7 +69,7 @@ export const expireAllInvitations = mutation({
   args: {},
   returns: v.null(),
   handler: async (ctx) => {
-    const me = await getMeDocument(ctx);
+    const me = await getMeDocument(ctx, "write");
 
     // This operation promises to process all matching invitations atomically.
     // TODO: migrate to resumable batches before scaling invitation volume.
@@ -173,7 +174,7 @@ export const acceptInvitation = mutation({
   handler: async (ctx, args) => {
     const { token } = args;
 
-    const me = await getMeDocument(ctx);
+    const me = await getMeDocument(ctx, "write");
 
     // Find the invitation
     const invitation = await ctx.db
@@ -233,6 +234,7 @@ export const acceptInvitation = mutation({
 export const deleteExpiredInvitations = internalMutation({
   args: {},
   handler: async (ctx) => {
+    if (await writesFrozen(ctx)) return;
     // This operation promises to process all matching invitations atomically.
     // TODO: migrate to resumable batches before scaling invitation volume.
     // eslint-disable-next-line @convex-dev/no-collect-in-query
