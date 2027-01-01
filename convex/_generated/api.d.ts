@@ -13,7 +13,9 @@ import type * as crons from "../crons.js";
 import type * as exchangeRates from "../exchangeRates.js";
 import type * as expenses from "../expenses.js";
 import type * as helpers from "../helpers.js";
+import type * as http from "../http.js";
 import type * as invitations from "../invitations.js";
+import type * as mcp from "../mcp.js";
 import type * as queries from "../queries.js";
 import type * as user from "../user.js";
 
@@ -29,7 +31,9 @@ declare const fullApi: ApiFromModules<{
   exchangeRates: typeof exchangeRates;
   expenses: typeof expenses;
   helpers: typeof helpers;
+  http: typeof http;
   invitations: typeof invitations;
+  mcp: typeof mcp;
   queries: typeof queries;
   user: typeof user;
 }>;
@@ -60,4 +64,6 @@ export declare const internal: FilterApi<
   FunctionReference<any, "internal">
 >;
 
-export declare const components: {};
+export declare const components: {
+  mcp: import("@convex-dev/mcp/_generated/component.js").ComponentApi<"mcp">;
+};

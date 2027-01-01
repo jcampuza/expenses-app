@@ -117,6 +117,26 @@ test("callback signs in and out with mocked WorkOS", async ({ page }) => {
   await expect(page.locator("#token")).toHaveText("null");
 });
 
+test("sign-in preserves only the MCP consent request across the callback", async ({
+  page,
+}) => {
+  await mockWorkOS(page);
+  await page.goto("/tests/browser/workos.html");
+  await expect(page.locator("#signin")).toBeEnabled();
+  await page.evaluate(() =>
+    history.replaceState(
+      null,
+      "",
+      "/connect?request=mcp_req_ABC-123&next=https://example.org",
+    ),
+  );
+  await page.locator("#signin").click();
+  await expect(page).toHaveURL(/api\.workos\.com\/user_management\/authorize/);
+  await page.goto("/callback?code=test-code");
+  await expect(page.locator("#state")).toContainText(USER_ID);
+  await expect(page).toHaveURL(`${ORIGIN}/connect?request=mcp_req_ABC-123`);
+});
+
 test("callback restores an invitation and ignores external state", async ({
   page,
 }) => {

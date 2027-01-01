@@ -1,5 +1,9 @@
 import type { AuthClient, AuthState } from "./auth-client";
-import { clearAuthCallback, inviteKey, isAuthCallback } from "./auth-callback";
+import {
+  clearAuthCallback,
+  isAuthCallback,
+  rememberPendingPath,
+} from "./auth-callback";
 
 type Session = AuthState & { accessToken: string };
 
@@ -63,7 +67,7 @@ export async function createServerSession(
   };
   return {
     signIn() {
-      sessionStorage.setItem(inviteKey, location.pathname);
+      rememberPendingPath();
       void post("login")
         .then(async (response) => {
           const { url } = await response.json();

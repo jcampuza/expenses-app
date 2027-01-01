@@ -50,6 +50,7 @@ import { api } from "@convex/_generated/api";
 import { useUser } from "@/lib/auth";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Icon } from "@/components/icons";
+import { isMcpPreview } from "@/lib/mcp";
 
 export default function SettingsPage() {
   const { user } = useUser();
@@ -95,6 +96,15 @@ export default function SettingsPage() {
                 <ConnectedUsersTable />
               </Loading>
             </div>
+
+            <Show when={isMcpPreview()}>
+              <div class="mt-8">
+                <h2 class="mb-4 text-lg font-semibold">Connected Agents</h2>
+                <Loading fallback={<ConnectedAgentsTableSkeleton />}>
+                  <ConnectedAgentsTable />
+                </Loading>
+              </div>
+            </Show>
           </div>
         </div>
       )}
@@ -358,6 +368,128 @@ function ConnectedUsersTable() {
         </Table>
       </div>
     </Show>
+  );
+}
+
+function ConnectedAgentsTableSkeleton() {
+  return (
+    <div class="rounded-lg border p-6">
+      <Skeleton class="h-4 w-40" />
+      <Skeleton class="mt-2 h-4 w-64" />
+    </div>
+  );
+}
+
+function ConnectedAgentsTable() {
+  const connections = createQuery(api.mcp.listConnections);
+
+  return (
+    <Show
+      when={(connections() ?? []).length > 0}
+      fallback={
+        <div class="rounded-lg border p-6 text-center text-muted-foreground">
+          No connected agents found.
+        </div>
+      }
+    >
+      <div class="rounded-lg border">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Name</TableHead>
+              <TableHead>Access</TableHead>
+              <TableHead>Connected</TableHead>
+              <TableHead>Last Used</TableHead>
+              <TableHead class="w-24" />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <For each={connections() ?? []}>
+              {(connection) => (
+                <TableRow>
+                  <TableCell class="font-medium">
+                    {connection.name}
+                    <div class="text-xs font-normal text-muted-foreground">
+                      {connection.kind === "apiKey" ? "API key" : "OAuth agent"}
+                    </div>
+                  </TableCell>
+                  <TableCell class="text-muted-foreground">
+                    {connection.scopes.length > 0
+                      ? connection.scopes.join(", ")
+                      : "All scopes"}
+                  </TableCell>
+                  <TableCell class="text-muted-foreground">
+                    {new Date(connection.createdAt).toLocaleDateString()}
+                  </TableCell>
+                  <TableCell class="text-muted-foreground">
+                    {connection.lastUsedAt
+                      ? new Date(connection.lastUsedAt).toLocaleDateString()
+                      : "Never"}
+                  </TableCell>
+                  <TableCell>
+                    <RevokeAgentButton connection={connection} />
+                  </TableCell>
+                </TableRow>
+              )}
+            </For>
+          </TableBody>
+        </Table>
+      </div>
+    </Show>
+  );
+}
+
+function RevokeAgentButton(props: {
+  connection: { id: string; name: string };
+}) {
+  const { toast } = useToast();
+  const revokeConnection = createPendingFn(
+    createMutation(api.mcp.revokeConnection),
+  );
+
+  const handleRevoke = async () => {
+    const result = await revokeConnection.mutate({ id: props.connection.id });
+    if (result.ok) {
+      if (result.value) {
+        toast({
+          title: "Agent Disconnected",
+          description: `${props.connection.name} no longer has access.`,
+        });
+      } else {
+        toast({
+          title: "Error",
+          description: "This connection was not found.",
+          variant: "destructive",
+        });
+      }
+      return;
+    }
+    toast({
+      title: "Error",
+      description: revokeConnection.error() ?? "Unknown error",
+      variant: "destructive",
+    });
+  };
+
+  return (
+    <div class="flex flex-col items-end gap-1">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => void handleRevoke()}
+        disabled={revokeConnection.isPending()}
+        aria-label={`Disconnect ${props.connection.name}`}
+      >
+        <Show when={revokeConnection.isPending()} fallback="Disconnect">
+          <Icon icon={LoaderCircle} class="animate-spin" />
+          Disconnecting...
+        </Show>
+      </Button>
+      <Show when={revokeConnection.error()}>
+        {(error) => <p class="text-xs text-destructive">{error()}</p>}
+      </Show>
+    </div>
   );
 }
 

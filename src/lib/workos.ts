@@ -6,7 +6,12 @@ import {
 } from "@workos-inc/authkit-js";
 import type { AuthClient, AuthState } from "./auth-client";
 
-import { clearAuthCallback, inviteKey, isAuthCallback } from "./auth-callback";
+import {
+  clearAuthCallback,
+  inviteKey,
+  isAuthCallback,
+  rememberPendingPath,
+} from "./auth-callback";
 
 export async function createWorkOSClient(
   clientId: string,
@@ -53,7 +58,7 @@ export async function createWorkOSClient(
 
   return {
     signIn() {
-      sessionStorage.setItem(inviteKey, location.pathname);
+      rememberPendingPath();
       void client.signIn();
     },
     async signOut() {

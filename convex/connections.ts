@@ -1,5 +1,6 @@
 import { v } from "convex/values";
-import { query, mutation } from "./_generated/server";
+import { query, mutation, type QueryCtx } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
 import {
   getUserExpenseRows,
   getUsersConnections,
@@ -55,42 +56,45 @@ export const getConnectedUsers = query({
   handler: async (ctx) => {
     const me = await getMeDocument(ctx);
 
-    // Retrieve the connections from the database for the authenticated user.
-    const connections = await getUsersConnections(ctx, me._id);
-
-    if (!connections.length) {
-      return [];
-    }
-
-    const myExpenseRows = await getUserExpenseRows(ctx, me._id);
-
-    const result = await Promise.all(
-      connections.map(async (connection) => {
-        const otherUserId =
-          connection.inviteeUserId === me._id
-            ? connection.inviterUserId
-            : connection.inviteeUserId;
-
-        const [otherExpenseRows, otherUser] = await Promise.all([
-          getUserExpenseRows(ctx, otherUserId),
-          ctx.db.get("users", otherUserId),
-        ]);
-
-        return {
-          connectionId: connection._id,
-          userId: otherUserId,
-          name: otherUser?.name ?? "They",
-          totalBalance: sharedBalanceFromExpenseRows(
-            myExpenseRows,
-            new Set(otherExpenseRows.map((row) => row.expenseId)),
-          ),
-        };
-      }),
-    );
-
-    return result;
+    return connectionBalances(ctx, me._id);
   },
 });
+
+export async function connectionBalances(ctx: QueryCtx, userId: Id<"users">) {
+  const connections = await getUsersConnections(ctx, userId);
+
+  if (!connections.length) {
+    return [];
+  }
+
+  const myExpenseRows = await getUserExpenseRows(ctx, userId);
+
+  const result = await Promise.all(
+    connections.map(async (connection) => {
+      const otherUserId =
+        connection.inviteeUserId === userId
+          ? connection.inviterUserId
+          : connection.inviteeUserId;
+
+      const [otherExpenseRows, otherUser] = await Promise.all([
+        getUserExpenseRows(ctx, otherUserId),
+        ctx.db.get("users", otherUserId),
+      ]);
+
+      return {
+        connectionId: connection._id,
+        userId: otherUserId,
+        name: otherUser?.name ?? "They",
+        totalBalance: sharedBalanceFromExpenseRows(
+          myExpenseRows,
+          new Set(otherExpenseRows.map((row) => row.expenseId)),
+        ),
+      };
+    }),
+  );
+
+  return result;
+}
 
 export const getConnectedUsersForSettings = query({
   args: {},
