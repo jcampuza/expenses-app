@@ -357,6 +357,10 @@ test("legacy indexing is gated, resumable and preserves the ledger", async () =>
   expect(
     await t.mutation(internal.expenseIndex.backfill, { dryRun: false }),
   ).toEqual({ count: 0, more: false, invalid: [] });
+  await t.mutation(internal.balances.reconcile, {
+    connectionId,
+    dryRun: false,
+  });
   const after = await dataState(t);
   expect(after.expenses).toEqual(before.expenses);
   expect(after.shares).toEqual(before.shares);

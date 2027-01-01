@@ -1,5 +1,40 @@
 import type { Doc, Id } from "./_generated/dataModel";
 import type { QueryCtx, MutationCtx } from "./_generated/server";
+import { calculateExpenseAmounts } from "../shared/expenseAmounts";
+
+type Connection = Doc<"user_connections">;
+type Balance = NonNullable<Connection["inviterBalance"]>;
+export const emptyBalance: Balance = { total: 0, correction: 0, count: 0 };
+
+// Persist the compensation too: rounding each incremental total can lose
+// fractional cents that matter after subsequent edits and cancellations.
+export function accumulate(
+  balance: Balance,
+  amount: number,
+  change: 1 | -1 = 1,
+): Balance {
+  const { total, correction, count } = balance;
+  const next = total + amount;
+  const error =
+    Math.abs(total) >= Math.abs(amount)
+      ? total - next + amount
+      : amount - next + total;
+  if (count + change < 0 || !Number.isFinite(next + (correction + error)))
+    throw new Error("Invalid ledger total");
+  return count + change === 0
+    ? emptyBalance
+    : { total: next, correction: correction + error, count: count + change };
+}
+
+export function shareBalance(
+  share: Pick<Doc<"user_expenses">, "amountPaid" | "amountOwed">,
+) {
+  return share.amountPaid - share.amountOwed;
+}
+
+export function balanceValue(balance: Balance) {
+  return balance.total + balance.correction;
+}
 
 export async function findConnectionBetweenUsers(
   ctx: QueryCtx,
@@ -22,9 +57,43 @@ export async function findConnectionBetweenUsers(
 
 export function markLedgerChanged(
   ctx: MutationCtx,
-  connection: Doc<"user_connections">,
+  connection: Connection,
+  change:
+    | "invalidate"
+    | {
+        previous?: Doc<"user_expenses">[];
+        next?: Pick<Doc<"expenses">, "totalCost" | "paidBy"> & {
+          splitEqually: boolean;
+        };
+      },
 ) {
+  let balance = connection.inviterBalance;
+  if (change === "invalidate") balance = undefined;
+  else if (balance) {
+    if (change.previous) {
+      const prior = change.previous.find(
+        (row) => row.userId === connection.inviterUserId,
+      );
+      if (!prior || prior.otherUserId !== connection.inviteeUserId)
+        throw new Error("Invalid previous ledger share");
+      balance = accumulate(balance, -shareBalance(prior), -1);
+    }
+    if (change.next) {
+      const { totalCost, splitEqually, paidBy } = change.next;
+      balance = accumulate(
+        balance,
+        shareBalance(
+          calculateExpenseAmounts(
+            totalCost,
+            splitEqually,
+            paidBy === connection.inviterUserId,
+          ),
+        ),
+      );
+    }
+  }
   return ctx.db.patch("user_connections", connection._id, {
     ledgerVersion: (connection.ledgerVersion ?? 0) + 1,
+    inviterBalance: balance,
   });
 }

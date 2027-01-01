@@ -8,6 +8,8 @@ describe("formatDollars", () => {
     expect(displayedDollars(residue)).toBe(0);
     expect(formatDollars(-residue)).toBe("$0.00");
     expect(displayedDollars(-5.005)).toBe(-5.01);
+    expect(displayedDollars(-(13 + 5.01 / 2))).toBe(-15.51);
+    expect(displayedDollars(15.5049999)).toBe(15.5);
     expect(formatDollars(5.005 + 5.005)).toBe("$10.01");
   });
   it("formats USD amounts consistently", () => {

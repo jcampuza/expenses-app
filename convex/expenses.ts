@@ -73,7 +73,7 @@ export const getSharedSummary = query({
     );
     const [other, totalBalance] = await Promise.all([
       ctx.db.get("users", otherUserId),
-      pairBalance(ctx, userId, otherUserId),
+      pairBalance(ctx, connection, userId),
     ]);
     if (!other) throw new Error("Other user not found");
     return {
@@ -306,7 +306,7 @@ export const addExpense = mutation({
       paidBy: payerId,
     };
 
-    await markLedgerChanged(ctx, connection);
+    await markLedgerChanged(ctx, connection, { next: expenseData });
 
     // Create the expense record
     const expenseId = await ctx.db.insert("expenses", {
@@ -395,7 +395,10 @@ export const updateExpense = mutation({
       updatedAt: new Date().toISOString(),
     };
 
-    await markLedgerChanged(ctx, connection);
+    await markLedgerChanged(ctx, connection, {
+      previous: existingUserExpenses,
+      next: updateData,
+    });
 
     await ctx.db.patch("expenses", id, {
       ...updateData,
@@ -459,7 +462,7 @@ export const deleteExpense = mutation({
     if (!other) throw new Error("Expected two distinct participants");
     const connection = await findConnectionBetweenUsers(ctx, me._id, other);
     if (!connection) throw new Error("Connection not found");
-    await markLedgerChanged(ctx, connection);
+    await markLedgerChanged(ctx, connection, { previous: userExpenses });
 
     await Promise.all([
       ...userExpenses.map((ue) => ctx.db.delete("user_expenses", ue._id)),

@@ -156,12 +156,31 @@ export const backfill = internalMutation({
     const batch = rows.slice(0, batchSize);
     const invalid: Id<"expenses">[] = [];
     const touched = new Set<string>();
+    const invalidate = async (a: Id<"users">, b: Id<"users">) => {
+      const key = participantKey(a, b);
+      if (touched.has(key)) return;
+      const connection = await findConnectionBetweenUsers(ctx, a, b);
+      if (connection) await markLedgerChanged(ctx, connection, "invalidate");
+      touched.add(key);
+    };
     for (const expense of batch) {
       if (!expense) throw new Error("Missing expense");
       // Quarantine must remove every stale participant link, including the
       // fourth and later rows of a malformed import.
       const shares = await readShares(ctx, expense._id).collect();
       const [a, b] = shares;
+      if (!dryRun) {
+        // A targeted repair may change the pair or remove all indexed links.
+        if (expense.pairKey) {
+          const [left, right] = expense.pairKey.split(":");
+          const x = ctx.db.normalizeId("users", left);
+          const y = right && ctx.db.normalizeId("users", right);
+          if (x && y) await invalidate(x, y);
+        }
+        for (const share of shares)
+          if (share.otherUserId)
+            await invalidate(share.userId, share.otherUserId);
+      }
       if (!validLedgerEntry(expense, shares)) {
         invalid.push(expense._id);
         if (!dryRun) {
@@ -179,16 +198,7 @@ export const backfill = internalMutation({
         continue;
       }
       if (!dryRun) {
-        const key = participantKey(a.userId, b.userId);
-        if (!touched.has(key)) {
-          const connection = await findConnectionBetweenUsers(
-            ctx,
-            a.userId,
-            b.userId,
-          );
-          if (connection) await markLedgerChanged(ctx, connection);
-          touched.add(key);
-        }
+        await invalidate(a.userId, b.userId);
         await ctx.db.patch("user_expenses", a._id, { otherUserId: b.userId });
         await ctx.db.patch("user_expenses", b._id, { otherUserId: a.userId });
         await ctx.db.patch(

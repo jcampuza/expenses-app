@@ -81,7 +81,7 @@ export async function connectionBalances(ctx: QueryCtx, userId: Id<"users">) {
           : connection.inviteeUserId;
 
       const [totalBalance, otherUser] = await Promise.all([
-        pairBalance(ctx, userId, otherUserId, pending).catch((error) => {
+        pairBalance(ctx, connection, userId, pending).catch((error) => {
           if (error instanceof LedgerReviewRequired) return null;
           throw error;
         }),

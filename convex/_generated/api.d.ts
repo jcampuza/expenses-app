@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as balances from "../balances.js";
 import type * as connections from "../connections.js";
 import type * as crons from "../crons.js";
 import type * as exchangeRates from "../exchangeRates.js";
@@ -28,6 +29,7 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  balances: typeof balances;
   connections: typeof connections;
   crons: typeof crons;
   exchangeRates: typeof exchangeRates;

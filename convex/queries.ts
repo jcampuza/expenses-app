@@ -1,5 +1,6 @@
 import { QueryCtx } from "./_generated/server";
 import { Doc, Id } from "./_generated/dataModel";
+import { accumulate, balanceValue, emptyBalance, shareBalance } from "./ledger";
 import {
   participantRows,
   validLedgerEntry,
@@ -44,7 +45,6 @@ export async function getUsersConnections(
 ) {
   const [invitedByMe, invitedMe] = await Promise.all([
     // The dashboard computes complete balances; truncation would silently hide debts.
-    // TODO: paginate connections alongside a server-maintained balance aggregate.
     // eslint-disable-next-line @convex-dev/no-collect-in-query
     convex.db
       .query("user_connections")
@@ -52,7 +52,6 @@ export async function getUsersConnections(
       .collect(),
 
     // The dashboard computes complete balances; truncation would silently hide debts.
-    // TODO: paginate connections alongside a server-maintained balance aggregate.
     // eslint-disable-next-line @convex-dev/no-collect-in-query
     convex.db
       .query("user_connections")
@@ -73,7 +72,7 @@ export async function getUserExpenseRows(
   convex: QueryCtx,
   userId: Id<"users">,
 ) {
-  // Exact balances require all ledger rows until a maintained aggregate replaces this scan.
+  // Legacy history and connection teardown must include every share.
   // eslint-disable-next-line @convex-dev/no-collect-in-query
   return await convex.db
     .query("user_expenses")
@@ -84,25 +83,23 @@ export async function getUserExpenseRows(
 // Compensate for floating-point error before formatting fractional-cent splits.
 // Both views must sum the same amounts even when their display order differs.
 export function sumBalances(amounts: Iterable<number>) {
-  let total = 0;
-  let correction = 0;
-  for (const amount of amounts) {
-    const next = total + amount;
-    correction +=
-      Math.abs(total) >= Math.abs(amount)
-        ? total - next + amount
-        : amount - next + total;
-    total = next;
-  }
-  return total + correction;
+  let balance = emptyBalance;
+  for (const amount of amounts) balance = accumulate(balance, amount);
+  return balanceValue(balance);
 }
 
 export async function pairBalance(
   ctx: QueryCtx,
+  connection: Doc<"user_connections">,
   userId: Id<"users">,
-  otherUserId: Id<"users">,
   pending?: ReturnType<typeof participantRows>,
 ) {
+  const inviter = userId === connection.inviterUserId;
+  if (!inviter && userId !== connection.inviteeUserId)
+    throw new Error("Unauthorized");
+  const otherUserId = inviter
+    ? connection.inviteeUserId
+    : connection.inviterUserId;
   if (await pairPending(ctx, userId, otherUserId, pending)) {
     // Keep already-deployed clients accurate during the one-time migration.
     return (
@@ -112,6 +109,18 @@ export async function pairBalance(
       })
     ).totalBalance;
   }
+  const balance =
+    connection.inviterBalance ?? (await verifiedBalance(ctx, connection));
+  const value = balanceValue(balance);
+  if (!Number.isFinite(value)) throw new LedgerReviewRequired();
+  return inviter || value === 0 ? value : -value;
+}
+
+export async function verifiedBalance(
+  ctx: QueryCtx,
+  connection: Doc<"user_connections">,
+) {
+  const { inviterUserId: userId, inviteeUserId: otherUserId } = connection;
   // Cross-check both indexed share sets against canonical expenses in three
   // bounded index ranges, without one db.get per expense.
   const key = participantKey(userId, otherUserId);
@@ -141,7 +150,10 @@ export async function pairBalance(
     )
       throw new LedgerReviewRequired();
   }
-  return sumBalances(mine.map((row) => row.amountPaid - row.amountOwed));
+  return mine.reduce(
+    (total, row) => accumulate(total, shareBalance(row)),
+    emptyBalance,
+  );
 }
 
 export async function getUsersSharedExpenses(

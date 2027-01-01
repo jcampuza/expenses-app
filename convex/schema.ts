@@ -53,6 +53,13 @@ export default defineSchema({
     inviteeUserId: v.id("users"),
     acceptedAt: v.string(), // ISO string
     ledgerVersion: v.optional(v.number()),
+    inviterBalance: v.optional(
+      v.object({
+        total: v.number(),
+        correction: v.number(),
+        count: v.number(),
+      }),
+    ),
   })
     .index("by_inviter_and_invitee", ["inviterUserId", "inviteeUserId"])
     .index("by_invitee", ["inviteeUserId"]),

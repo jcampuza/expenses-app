@@ -84,6 +84,102 @@ async function seed(t: T, specs = sample) {
 }
 
 const sum = (c: Reader, id: Cid) => c.query(sumQ, { connectionId: id });
+test("summary and dashboard stay within ten document reads after 100 writes", async () => {
+  const t = convexTest({
+    schema,
+    modules,
+    transactionLimits: { documentsRead: 10 },
+  });
+  const { alice, bob, id, a } = await makePair(t);
+  for (let i = 0; i < 100; i++)
+    await add(alice.client, id, a, { totalCost: 10.01 });
+  expect((await sum(alice.client, id)).totalBalance).toBe(500.5);
+  expect((await sum(bob.client, id)).totalBalance).toBe(-500.5);
+  expect((await alice.client.query(connected, {}))[0].totalBalance).toBe(500.5);
+  await expect(alice.client.query(oldQ, { connectionId: id })).rejects.toThrow(
+    /limit|documents/i,
+  );
+});
+
+test("saved balances follow payer and split edits, deletion, audit and repair", async () => {
+  const t = makeTest();
+  const { alice, bob, id, a, b } = await makePair(t);
+  const audit = (dryRun = true) =>
+    t.mutation(internal.balances.reconcile, { connectionId: id, dryRun });
+  const first = await add(alice.client, id, a, { totalCost: 10.01 });
+  const second = await add(bob.client, id, b, { totalCost: 5.01 });
+  expect(await audit()).toEqual({ status: "verified", count: 2 });
+  await bob.client.mutation(updateQ, {
+    connectionId: id,
+    id: first._id,
+    paidBy: b,
+    splitEqually: false,
+    totalCost: 13,
+  });
+  expect((await sum(alice.client, id)).totalBalance).toBe(-(13 + 5.01 / 2));
+  expect((await sum(bob.client, id)).totalBalance).toBe(13 + 5.01 / 2);
+  expect((await audit()).status).toBe("verified");
+  await alice.client.mutation(deleteQ, { id: second._id });
+  expect(await audit()).toEqual({ status: "verified", count: 1 });
+  await t.run((ctx) =>
+    ctx.db.patch("user_connections", id, {
+      inviterBalance: { count: 1, total: 123, correction: 0 },
+    }),
+  );
+  expect((await audit()).status).toBe("mismatch");
+  expect((await audit()).status).toBe("mismatch");
+  expect((await audit(false)).status).toBe("rebuilt");
+  expect((await sum(alice.client, id)).totalBalance).toBe(-13);
+  await bob.client.mutation(deleteQ, { id: first._id });
+  expect(await audit()).toEqual({ status: "verified", count: 0 });
+  expect((await sum(alice.client, id)).totalBalance).toBe(0);
+});
+
+test("migration verifies balances after every batch including a live write", async () => {
+  const t = convexTest({ schema, modules, transactionLimits: true });
+  const { alice, bob, id, a, b } = await makePair(t);
+  await t.run((ctx) =>
+    ctx.db.patch("user_connections", id, { inviterBalance: undefined }),
+  );
+  for (let start = 0; start < 569; start += 50)
+    await t.run(async (ctx) => {
+      for (let i = start; i < Math.min(start + 50, 569); i++) {
+        const expenseId = await ctx.db.insert("expenses", {
+          name: `Groceries ${i}`,
+          date: "2026-01-01",
+          paidBy: a,
+          totalCost: 10.01,
+          currency: "USD",
+        });
+        for (const userId of [a, b])
+          await ctx.db.insert("user_expenses", {
+            expenseId,
+            userId,
+            amountPaid: userId === a ? 10.01 : 0,
+            amountOwed: 5.005,
+          });
+      }
+    });
+  const audit = (dryRun = true) =>
+    t.mutation(internal.balances.reconcile, { connectionId: id, dryRun });
+  await expect(audit(false)).rejects.toThrow(/review/);
+  for (let i = 0; i < 12; i++) {
+    const result = await t.mutation(internal.expenseIndex.backfill, {
+      dryRun: false,
+    });
+    expect(result.more).toBe(i !== 11);
+    if (i === 5) await add(bob.client, id, b, { totalCost: 20 });
+    expect((await sum(alice.client, id)).totalBalance).toBe(
+      569 * 5.005 - (i >= 5 ? 10 : 0),
+    );
+  }
+  expect(await audit()).toEqual({ status: "missing", count: 570 });
+  expect((await audit(false)).status).toBe("rebuilt");
+  expect((await audit()).status).toBe("verified");
+  expect((await sum(bob.client, id)).totalBalance).toBe(
+    (await old(bob.client, id)).totalBalance,
+  );
+}, 15000);
 const old = (c: Reader, id: Cid) => c.query(oldQ, { connectionId: id });
 const names = (xs: Item[]) => xs.map((x) => x.expense.name);
 const byId = (xs: Item[], id: string) => xs.find((x) => x.expense._id === id);

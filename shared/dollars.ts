@@ -5,6 +5,11 @@ const cents = new Intl.NumberFormat("en-US", {
 });
 
 export function displayedDollars(amount: number) {
-  const rounded = Number(cents.format(amount));
+  // Binary arithmetic can put an exact half-cent one ULP below the tie
+  // (13 + 5.01 / 2). Snap only values indistinguishable from that boundary.
+  const halfCent = Math.round(amount * 200) / 200;
+  const atBoundary =
+    Math.abs(halfCent - amount) <= Math.abs(amount) * Number.EPSILON;
+  const rounded = Number(cents.format(atBoundary ? halfCent : amount));
   return rounded === 0 ? 0 : rounded;
 }
