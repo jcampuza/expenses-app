@@ -95,6 +95,8 @@ The `ws` override covers versions pinned by Convex and viem. The TypeScript pars
 
 ## WorkOS staging preview
 
+For the production rollout, see the [Clerk → WorkOS cutover runbook](docs/workos-cutover.md).
+
 Only the Convex deployment selected in `shared/workos-preview.ts` uses AuthKit. The `workos-preview` Vercel branch builds against that isolated backend, which is deployed separately. Other deployments use Clerk.
 
 Register the exact branch origin for CORS and sign-out, and its `/callback` URL for sign-in. Configure the staging WorkOS JWT template with signed profile claims:
