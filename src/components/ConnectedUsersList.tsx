@@ -1,6 +1,7 @@
 import { For, Show } from "solid-js";
 import { buttonVariants } from "@/components/ui/button";
 import { formatDollars } from "@/lib/utils";
+import { displayedDollars } from "../../shared/dollars";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -48,6 +49,7 @@ export function ConnectionListItem(props: {
   name: string;
   totalBalance: number | null;
 }) {
+  const balance = () => displayedDollars(props.totalBalance ?? 0);
   return (
     <li>
       <Show
@@ -67,11 +69,11 @@ export function ConnectionListItem(props: {
         >
           <div class="flex items-center justify-between">
             <div class="flex items-center gap-3">
-              {props.totalBalance! > 0 ? (
+              {balance() > 0 ? (
                 <div class="flex h-10 w-10 items-center justify-center rounded-full bg-success/10 text-success">
                   <Icon icon={TrendingUp} class="h-5 w-5" />
                 </div>
-              ) : props.totalBalance! < 0 ? (
+              ) : balance() < 0 ? (
                 <div class="flex h-10 w-10 items-center justify-center rounded-full bg-destructive/10 text-destructive">
                   <Icon icon={TrendingDown} class="h-5 w-5" />
                 </div>
@@ -82,13 +84,13 @@ export function ConnectionListItem(props: {
               )}
               <div>
                 <h3 class="font-medium">{props.name}</h3>
-                {props.totalBalance! > 0 ? (
+                {balance() > 0 ? (
                   <p class="text-sm text-success">
-                    Owes you {formatDollars(Math.abs(props.totalBalance!))}
+                    Owes you {formatDollars(balance())}
                   </p>
-                ) : props.totalBalance! < 0 ? (
+                ) : balance() < 0 ? (
                   <p class="text-sm text-destructive">
-                    You owe {formatDollars(Math.abs(props.totalBalance!))}
+                    You owe {formatDollars(Math.abs(balance()))}
                   </p>
                 ) : (
                   <p class="text-sm text-muted-foreground">All debts settled</p>

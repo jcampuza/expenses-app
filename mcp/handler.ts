@@ -1,5 +1,6 @@
 import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
+import { displayedDollars } from "../shared/dollars.js";
 import {
   balanceApi,
   exchangeClient,
@@ -40,12 +41,7 @@ export function summarize(
     balances: selected.map(({ name, totalBalance }) => {
       if (totalBalance === null)
         return { name, amountUSD: null, direction: "unavailable" as const };
-      const amountUSD = Number(
-        Math.abs(totalBalance).toLocaleString("en-US", {
-          maximumFractionDigits: 2,
-          useGrouping: false,
-        }),
-      );
+      const amountUSD = Math.abs(displayedDollars(totalBalance));
       return {
         name,
         amountUSD,

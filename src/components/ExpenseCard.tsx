@@ -13,6 +13,7 @@ import {
   Package,
 } from "lucide";
 import { cn, formatDollars } from "@/lib/utils";
+import { displayedDollars } from "../../shared/dollars";
 import { Icon } from "@/components/icons";
 
 export interface ExpenseCardProps {
@@ -54,7 +55,12 @@ function formatOriginalAmount(amount: number) {
 }
 
 export function ExpenseCardCompact(props: ExpenseCardProps) {
-  const oweText = () => (props.whoOwes === "you" ? "You owe" : "They owe");
+  const oweText = () =>
+    displayedDollars(props.amount) === 0
+      ? "No payment due"
+      : props.whoOwes === "you"
+        ? "You owe"
+        : "They owe";
   const paidText = () => (props.whoPaid === "you" ? "You paid" : "They paid");
 
   return (
@@ -127,6 +133,7 @@ export function ExpenseCardCompact(props: ExpenseCardProps) {
                 props.whoOwes === "you" ? "text-destructive" : "text-success",
               )}
             >
+              {displayedDollars(props.amount) !== props.amount ? "≈ " : ""}
               {formatDollars(props.amount)}
             </div>
             <div class="text-xs text-muted-foreground">

@@ -1,7 +1,15 @@
 import { describe, expect, it } from "bun:test";
 import { formatDollars, parseExpenseDate } from "./utils";
+import { displayedDollars } from "../../shared/dollars";
 
 describe("formatDollars", () => {
+  it("treats fractional-cent residue as settled while retaining half cents until display", () => {
+    const residue = 0.005 + 0.01 - 0.015;
+    expect(displayedDollars(residue)).toBe(0);
+    expect(formatDollars(-residue)).toBe("$0.00");
+    expect(displayedDollars(-5.005)).toBe(-5.01);
+    expect(formatDollars(5.005 + 5.005)).toBe("$10.01");
+  });
   it("formats USD amounts consistently", () => {
     expect(formatDollars(0)).toBe("$0.00");
     expect(formatDollars(1234.5)).toBe("$1,234.50");
