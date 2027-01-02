@@ -4,5 +4,6 @@ import { v } from "convex/values";
 export default defineApp({
   env: {
     FX_RATES_API_KEY: v.optional(v.string()),
+    MCP_SEARCH_SUBJECT: v.optional(v.string()),
   },
 });

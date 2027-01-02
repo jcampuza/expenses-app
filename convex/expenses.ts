@@ -81,82 +81,107 @@ export const searchSharedExpenses = query({
     paginationOpts: paginationOptsValidator,
   },
   handler: async (ctx, { connectionId, search, payer, paginationOpts }) => {
-    const { userId, otherUserId, connection } = await requireParticipants(
-      ctx,
-      connectionId,
-    );
-    const { cursor, numItems } = paginationOpts;
-    const ledgerVersion = connection.ledgerVersion ?? 0;
-    if (
-      !Number.isInteger(numItems) ||
-      numItems < 1 ||
-      numItems > maxExpensePageSize
-    )
-      throw new Error("Invalid page size");
-    if (search.length > expenseSearchLimit) throw new Error("Search too long");
-    const pairKey = participantKey(userId, otherUserId);
-    const paidBy =
-      payer === "mine" ? userId : payer === "theirs" ? otherUserId : undefined;
-    // Never show a partial history during an import.
-    const indexing = await pairPending(ctx, userId, otherUserId);
-    // Mirror Convex's tokenizer and stay within its 16-term limit.
-    const terms = (search.match(/[\p{Alphabetic}\p{N}]+/gu) ?? [])
-      .slice(0, 16)
-      .map((term) => Array.from(term).slice(0, 32).join(""));
-    if (indexing || (search.trim() && !terms.length))
-      return {
-        page: [],
-        isDone: true,
-        continueCursor: "",
-        indexing,
-        ledgerVersion,
-      };
-    const expenses = ctx.db.query("expenses");
-    const query = terms.length
-      ? expenses.withSearchIndex("search_expenses", (q) => {
-          const scoped = q
-            .search("searchText", terms.join(" "))
-            .eq("pairKey", pairKey);
-          return paidBy ? scoped.eq("paidBy", paidBy) : scoped;
-        })
-      : paidBy
-        ? expenses
-            .withIndex("by_pair_payer_instant", (q) =>
-              q.eq("pairKey", pairKey).eq("paidBy", paidBy),
-            )
-            .order("desc")
-        : expenses
-            .withIndex("by_pair_instant", (q) => q.eq("pairKey", pairKey))
-            .order("desc");
-    // Don't forward caller-controlled endCursor or read limits.
-    const result = await query.paginate({ cursor, numItems });
-    // A required split can contain an incomplete page. Let the existing
-    // error boundary offer a restart instead of advancing past missing rows.
-    if (result.pageStatus === "SplitRequired")
-      throw new Error("Expense page incomplete; narrow the search and retry");
-    const page = await Promise.all(
-      result.page.map(async (expense) => {
-        const [a, b] = await sharesFor(ctx, expense._id);
-        if (
-          expense.indexState !== "ready" ||
-          !validLedgerEntry(expense, [a, b]) ||
-          a.otherUserId !== b.userId ||
-          b.otherUserId !== a.userId
-        )
-          throw new LedgerReviewRequired();
-        const [userAExpense, userBExpense] =
-          a.userId === userId ? [a, b] : [b, a];
-        if (
-          userAExpense.userId !== userId ||
-          userBExpense.userId !== otherUserId
-        )
-          throw new Error("Expense does not belong to this connection");
-        return sharedExpenseItem(expense, userAExpense, userBExpense);
-      }),
-    );
-    return { ...result, page, indexing, ledgerVersion };
+    const { userId, connection } = await requireParticipants(ctx, connectionId);
+    return searchPair(ctx, connection, userId, {
+      search,
+      payer,
+      ...paginationOpts,
+    });
   },
 });
+
+export async function searchPair(
+  ctx: QueryCtx,
+  connection: Doc<"user_connections">,
+  userId: Id<"users">,
+  {
+    search,
+    payer,
+    cursor,
+    numItems,
+  }: {
+    search: string;
+    payer: "mine" | "theirs" | "all";
+    cursor: string | null;
+    numItems: number;
+  },
+) {
+  const otherUserId =
+    connection.inviterUserId === userId
+      ? connection.inviteeUserId
+      : connection.inviterUserId;
+  if (
+    userId !== connection.inviterUserId &&
+    userId !== connection.inviteeUserId
+  )
+    throw new Error("Unauthorized");
+  const ledgerVersion = connection.ledgerVersion ?? 0;
+  if (
+    !Number.isInteger(numItems) ||
+    numItems < 1 ||
+    numItems > maxExpensePageSize
+  )
+    throw new Error("Invalid page size");
+  if (search.length > expenseSearchLimit) throw new Error("Search too long");
+  const pairKey = participantKey(userId, otherUserId);
+  const paidBy =
+    payer === "mine" ? userId : payer === "theirs" ? otherUserId : undefined;
+  // Never show a partial history during an import.
+  const indexing = await pairPending(ctx, userId, otherUserId);
+  // Mirror Convex's tokenizer and stay within its 16-term limit.
+  const terms = (search.match(/[\p{Alphabetic}\p{N}]+/gu) ?? [])
+    .slice(0, 16)
+    .map((term) => Array.from(term).slice(0, 32).join(""));
+  if (indexing || (search.trim() && !terms.length))
+    return {
+      page: [],
+      isDone: true,
+      continueCursor: "",
+      indexing,
+      ledgerVersion,
+    };
+  const expenses = ctx.db.query("expenses");
+  const query = terms.length
+    ? expenses.withSearchIndex("search_expenses", (q) => {
+        const scoped = q
+          .search("searchText", terms.join(" "))
+          .eq("pairKey", pairKey);
+        return paidBy ? scoped.eq("paidBy", paidBy) : scoped;
+      })
+    : paidBy
+      ? expenses
+          .withIndex("by_pair_payer_instant", (q) =>
+            q.eq("pairKey", pairKey).eq("paidBy", paidBy),
+          )
+          .order("desc")
+      : expenses
+          .withIndex("by_pair_instant", (q) => q.eq("pairKey", pairKey))
+          .order("desc");
+  // Don't forward caller-controlled endCursor or read limits.
+  const result = await query.paginate({ cursor, numItems });
+  // A required split can contain an incomplete page. Let the existing
+  // error boundary offer a restart instead of advancing past missing rows.
+  if (result.pageStatus === "SplitRequired")
+    throw new Error("Expense page incomplete; narrow the search and retry");
+  const page = await Promise.all(
+    result.page.map(async (expense) => {
+      const [a, b] = await sharesFor(ctx, expense._id);
+      if (
+        expense.indexState !== "ready" ||
+        !validLedgerEntry(expense, [a, b]) ||
+        a.otherUserId !== b.userId ||
+        b.otherUserId !== a.userId
+      )
+        throw new LedgerReviewRequired();
+      const [userAExpense, userBExpense] =
+        a.userId === userId ? [a, b] : [b, a];
+      if (userAExpense.userId !== userId || userBExpense.userId !== otherUserId)
+        throw new Error("Expense does not belong to this connection");
+      return sharedExpenseItem(expense, userAExpense, userBExpense);
+    }),
+  );
+  return { ...result, page, indexing, ledgerVersion };
+}
 
 // Keep the original response shape for open tabs and frontend rollback.
 export const getSharedExpenses = query({

@@ -15,11 +15,18 @@ WorkOS identity of the test account. It is separate from the Convex MCP trial.
 2. Check the WorkOS consent page, requested access, client and callback.
    Only approve a client you started. Staging allows DCR and CIMD. The
    official TypeScript client was tested with DCR and a loopback callback.
-3. List tools. Only `get_balance` should appear. Call it with `{}` or
+3. List tools. All authorized clients have `get_balance`. Call it with `{}` or
    `{"person":"Robin"}`. The seeded account owes Robin $29.11. Looking up
    Taylor should fail; only Robin shares an expense with Taylor. An unknown
    WorkOS account receives no data and no automatic account creation.
-4. Refresh and retest. Revoking the refresh token stops renewal but does
+4. In ChatGPT, use Settings → Plugins → ExpenseMate Staging → Refresh tools,
+   then start a fresh chat. Call `search_expenses` with
+   `{"person":"Robin","search":"dinner","payer":"theirs"}`. Expect the
+   synthetic $58.21 dinner and a $29.11 share. `mine` returns no match;
+   Taylor must be inaccessible. Omit search for newest first. Pass `next`
+   unchanged with the same filters to continue; restart after a ledger change.
+   Use `get_balance` for totals because individual shares round for display.
+5. Refresh and retest. Revoking the refresh token stops renewal but does
    not invalidate a live access token. To end a grant immediately, remove
    the user's Connect authorization. For a disposable test client, deleting
    that registration in WorkOS staging revokes its grants for all users.
@@ -31,7 +38,7 @@ WorkOS identity of the test account. It is separate from the Convex MCP trial.
 exchange client. Vercel verifies the WorkOS user access token and exchanges
 it on every authenticated request using the gateway's `MCP_EXCHANGE_SECRET`.
 The Convex HTTP action requires a different audience and exactly one actor:
-the gateway. It passes only the verified subject to the internal query.
+the gateway. It passes verified identity claims to internal queries.
 The query resolves the existing WorkOS account and uses the same
 `connectionBalances` function as the dashboard. The website's JWT provider
 does not accept Connect tokens.
@@ -39,6 +46,17 @@ does not accept Connect tokens.
 WorkOS default scopes apply to **all** dynamic clients in the staging
 environment. Keep the only application scope read-only. Do not add write
 permissions without independent, per-grant authorization.
+
+The staging API uses GET for balances and POST for read-only expense
+search on the same resource. Search additionally requires the verified
+ChatGPT client ID (`chatGPTClient` in `shared/mcp.ts`) and a separate
+administrator grant for one synthetic account. Set `MCP_SEARCH_SUBJECT`
+only on `hearty-emu-857` to the test user's WorkOS subject. Remove it to
+disable search without affecting balance access. Never accept caller-supplied
+identity, connection IDs or arbitrary pagination options. The search query
+matches exactly one connected name, then reuses the website's indexed query.
+This staging grant is specific to the user and client and persists across
+reconnections. Production will need explicit per-grant consent and revocation.
 
 ## Reproduce a deployment
 
@@ -54,7 +72,8 @@ permissions without independent, per-grant authorization.
   --prod`. Running from the repository root selects the web app build.
 - Verify `/.well-known/oauth-protected-resource/mcp` and `get_balance` on the
   staging host. Remove the temporary directory afterward.
-- For a deployment predating the expense index, first use the #51 backend
+- Staging has completed the expense migration. For an older deployment
+  predating the expense index, first use the #51 backend
   (`7cab1ce`) for the following migration so balances remain available.
   Then deploy the current backend after verifying the migration.
 - Use `bunx convex deploy --env-file <private-file>` with a deploy key
