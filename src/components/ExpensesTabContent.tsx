@@ -543,10 +543,19 @@ export function AddExpenseDialogButton(props: {
     try {
       let result = await addExpense.mutate(args);
       if (!result.ok && result.error === duplicateExpenseMessage) {
+        if (!attempt) {
+          toast({
+            title: "Expense not added",
+            description:
+              "A matching expense already exists. Review it before trying again.",
+          });
+          return;
+        }
         if (!window.confirm(duplicateExpenseMessage)) return;
         result = await addExpense.mutate({ ...args, allowDuplicate: true });
       }
       if (result.ok) {
+        if (!attempt) toast({ title: "Expense added" });
         attempt = undefined;
         setOpen(false);
         return;
@@ -565,7 +574,10 @@ export function AddExpenseDialogButton(props: {
     <Dialog
       open={open()}
       onOpenChange={(next) => {
-        if (submitting) return;
+        if (next && submitting) {
+          toast({ title: "Your previous expense is still submitting." });
+          return;
+        }
         if (!next) attempt = undefined;
         setOpen(next);
       }}
@@ -582,20 +594,27 @@ export function AddExpenseDialogButton(props: {
         </VisuallyHidden>
 
         <Loading fallback={<LoadingFormComponent />}>
-          <ConnectionAddExpenseForm
-            connectionId={props.connectionId}
-            onSubmit={handleSubmit}
-          />
+          <fieldset disabled={addExpense.isPending()} class="min-w-0">
+            <ConnectionAddExpenseForm
+              connectionId={props.connectionId}
+              onSubmit={handleSubmit}
+            />
+          </fieldset>
+          <Show when={addExpense.isPending()}>
+            <p role="status" class="text-sm text-muted-foreground">
+              You can close this dialog. Submission will continue in the
+              background.
+            </p>
+          </Show>
 
           <div class="flex flex-col justify-end gap-3 sm:flex-row sm:gap-2">
             <DialogClose>
               <Button
                 type="button"
                 variant="outline"
-                disabled={addExpense.isPending()}
                 class="h-11 w-full sm:h-9 sm:w-auto"
               >
-                Cancel
+                {addExpense.isPending() ? "Close dialog" : "Cancel"}
               </Button>
             </DialogClose>
             <Button

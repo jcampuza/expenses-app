@@ -158,7 +158,7 @@ Production uses `CONVEX_DEPLOY_KEY` scoped to **Production**; previews skip Conv
 
 The checked-in production Vercel command runs the frontend build with the production Convex URL, deploys the Convex functions after a successful build, and then lets Vercel publish the frontend. Preview builds skip Convex deploys. Keep `bun run build` as the frontend-only command for local builds and CI.
 
-Production and shared preview have completed the expense migration. See [expense index rollout](docs/architecture.md#expense-index-rollout) for older deployments, imports and balance verification. Keep the compatible Convex backend deployed if rolling back Vercel.
+Production and shared preview have completed the expense migration. See [expense index rollout](docs/architecture.md#expense-index-rollout) for older deployments, imports, balance verification and frontend rollback requirements.
 
 ## Production Checklist
 
