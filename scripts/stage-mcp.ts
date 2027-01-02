@@ -11,6 +11,7 @@ for (const file of [
   "shared/workos.ts",
   "shared/dollars.ts",
   "shared/mcpSearch.ts",
+  "shared/mcpCreate.ts",
   "shared/expenseSearch.ts",
 ]) {
   await cp(file, join(dir, file));

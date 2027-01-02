@@ -5,6 +5,7 @@ import { mcpTrialUrl } from "./workos.js";
 export const gateway = "https://expensemate-mcp-staging.vercel.app";
 export const resource = `${gateway}/mcp`;
 export const balanceApi = `${mcpTrialUrl.replace(".cloud", ".site")}/balances`;
+export const createApi = new URL("/expenses", balanceApi).href;
 export const issuer = "https://silky-nebula-42-staging.authkit.app";
 export const exchangeClient = "client_01MB9K9JTR9X6WS9W0ZS4CXB73";
 export const scope = "balances:read";
@@ -27,15 +28,17 @@ export async function verifyUser(request: Request, audience: string) {
     return null;
   const actor = payload.act as { sub?: string; act?: unknown } | undefined;
   if (
-    audience === balanceApi
+    audience === balanceApi || audience === createApi
       ? actor?.sub !== exchangeClient || actor.act
       : actor !== undefined
   )
     return null;
+  if (typeof payload.sid !== "string" || !payload.sid) return null;
   return {
     token,
     subject: payload.sub,
     clientId: payload.client_id,
+    sessionId: payload.sid,
     allowed:
       typeof payload.scope === "string" &&
       payload.scope.split(" ").includes(scope),

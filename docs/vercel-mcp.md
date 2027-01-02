@@ -34,7 +34,7 @@ WorkOS identity of the test account. It is separate from the Convex MCP trial.
 
 ## Authorization
 
-`shared/mcp.ts` defines both resource indicators and the first-party
+`shared/mcp.ts` defines the resource indicators and the first-party
 exchange client. Vercel verifies the WorkOS user access token and exchanges
 it on every authenticated request using the gateway's `MCP_EXCHANGE_SECRET`.
 The Convex HTTP action requires a different audience and exactly one actor:
@@ -57,6 +57,32 @@ identity, connection IDs or arbitrary pagination options. The search query
 matches exactly one connected name, then reuses the website's indexed query.
 This staging grant is specific to the user and client and persists across
 reconnections. Production will need explicit per-grant consent and revocation.
+
+## Creating a synthetic USD expense
+
+Register `createApi` alongside the balance resource in WorkOS staging,
+leaving the gateway default and default scopes unchanged. The gateway
+exchanges for this separate audience on preview and add. Only the isolated
+Convex deployment serves this route. Set `MCP_CREATE_SUBJECT` for the
+synthetic user and `MCP_PREVIEW_SECRET` to an independent high-entropy
+secret (at least 32 random bytes) there. Removing the subject disables
+both operations. Rotate the secret to invalidate outstanding previews.
+
+1. Ask ChatGPT to preview a named expense with a unique connected person,
+   date, payer, USD amount and split. `preview_expense` checks for a
+   possible duplicate and returns a signed preview without writing data.
+2. Check the summary, then explicitly approve in a new reply. `add_expense`
+   requires the same fields, `confirmed: true` and the ten-minute preview
+   token. ChatGPT may also present its tool approval dialog. The server
+   verifies the preview, client, user, session, connection and revision.
+   It cannot independently verify who supplied the chat confirmation.
+3. Check `search_expenses` before retrying an uncertain result. Retrying
+   the same token reuses the request receipt. Changed or expired previews
+   need fresh review. Matching purchases are blocked in ChatGPT.
+
+The staging authorization persists across reconnects; the preview is
+session-specific. Keep this restricted to synthetic data. A production
+write feature needs independent user approval and revocable write grants.
 
 ## Reproduce a deployment
 

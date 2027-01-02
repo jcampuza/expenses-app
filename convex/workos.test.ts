@@ -213,6 +213,98 @@ test("MCP search requires a staging grant, exact client and unique connected acc
   expect(await search()).toBe("no_match");
 });
 
+test("ChatGPT creation binds a short-lived preview to the account, session, fields and ledger", async () => {
+  const t = makeTest();
+  const { a, connectionId } = await seed(t);
+  const tokenIdentifier = `${workosIssuer(workosClientId(mcpTrialUrl))}|user_alice`;
+  await t.run((ctx) => ctx.db.patch("users", a, { tokenIdentifier }));
+  vi.stubEnv("CONVEX_CLOUD_URL", mcpTrialUrl);
+  vi.stubEnv("MCP_PREVIEW_SECRET", "test".repeat(10));
+  const actor = {
+    subject: "user_alice",
+    clientId: chatGPTClient,
+    sessionId: "s1",
+  };
+  const draft = {
+    name: "Museum",
+    person: "Bob",
+    date: "2026-01-05",
+    totalUSD: 45.01,
+    payer: "mine",
+    splitEqually: true,
+  };
+  const preview = (issued = Date.now(), changes: object = {}) =>
+    t.query(internal.mcp.preview, {
+      ...actor,
+      issued,
+      input: JSON.stringify({ ...draft, ...changes }),
+    });
+  const confirm = (
+    previewToken: string,
+    changes: object = {},
+    sessionId = "s1",
+  ) =>
+    t.mutation(internal.mcp.add, {
+      ...actor,
+      sessionId,
+      input: JSON.stringify({
+        ...draft,
+        confirmed: true,
+        previewToken,
+        ...changes,
+      }),
+    });
+  const before = await dataState(t);
+  expect(await preview()).toBeNull();
+  vi.stubEnv("MCP_CREATE_SUBJECT", actor.subject);
+  expect(await preview(Date.now(), { person: "Unknown" })).toBe("no_match");
+  await expect(preview(Date.now(), { totalUSD: 1.234 })).rejects.toThrow();
+  const p = await preview();
+  const expired = await preview(Date.now() - 610000);
+  const competing = await preview(Date.now() - 1000, { name: "Coffee" });
+  if (
+    !p ||
+    typeof p === "string" ||
+    !expired ||
+    typeof expired === "string" ||
+    !competing ||
+    typeof competing === "string"
+  )
+    throw new Error("Missing preview");
+  expect(p.myShareUSD).toBe(22.51);
+  expect(await confirm(expired.previewToken)).toBe("expired");
+  expect(await confirm(p.previewToken, { totalUSD: 1 })).toBe("invalid");
+  expect(await confirm(p.previewToken, {}, "s2")).toBe("invalid");
+  await expect(confirm(p.previewToken, { confirmed: false })).rejects.toThrow();
+  vi.stubEnv("MCP_CREATE_SUBJECT", "other");
+  expect(await confirm(p.previewToken)).toBeNull();
+  vi.stubEnv("MCP_CREATE_SUBJECT", actor.subject);
+  expect(await dataState(t)).toEqual(before);
+  const [first, second] = await Promise.all([
+    confirm(p.previewToken),
+    confirm(p.previewToken),
+  ]);
+  expect(first).toMatchObject({ recorded: true, myShareUSD: 22.51 });
+  expect(second).toEqual(first);
+  expect(await preview()).toBe("duplicate");
+  expect(await confirm(competing.previewToken, { name: "Coffee" })).toBe(
+    "changed",
+  );
+  const after = await dataState(t);
+  expect(after.expenses.length).toBe(before.expenses.length + 1);
+  expect(after.shares.length).toBe(before.shares.length + 2);
+  expect(
+    await t.mutation(internal.balances.reconcile, {
+      connectionId,
+      dryRun: true,
+    }),
+  ).toEqual({ status: "verified", count: 3 });
+  vi.stubEnv("CONVEX_CLOUD_URL", productionUrl);
+  expect(await preview()).toBeNull();
+  expect(await confirm(p.previewToken)).toBeNull();
+  expect((await t.fetch("/expenses", { method: "POST" })).status).toBe(404);
+});
+
 test("auth config trusts only the production WorkOS issuer", async () => {
   expect(workos).toBe(
     `https://api.workos.com/user_management/${productionClientId}`,
