@@ -4,6 +4,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import {
   balanceApi,
   chatGPTClient,
+  createApi,
   exchangeClient,
   gateway,
   issuer,
@@ -62,6 +63,7 @@ function mockProvider() {
       return Response.json({ keys: [jwk] });
     if (String(url) === `${issuer}/oauth2/token`)
       return Response.json({ access_token: "delegated-token" });
+    if (String(url) === createApi) return Response.json("changed");
     if (
       String(url) === balanceApi &&
       new Headers(init?.headers).get("authorization") ===
@@ -179,6 +181,45 @@ test("only ChatGPT can invoke search and only validated filters reach the delega
   expect(new Headers(init?.headers).get("authorization")).toBe(
     "Bearer delegated-token",
   );
+});
+
+test("creation requires explicit confirmation and exchanges for its own audience", async () => {
+  const outbound = mockProvider();
+  const token = await sign(resource, { client_id: chatGPTClient });
+  const draft = {
+    person: "Robin",
+    name: "Coffee",
+    date: "2026-12-01",
+    payer: "mine",
+    splitEqually: true,
+    totalUSD: 3,
+    previewToken: `1800000000000.1.${"a".repeat(43)}`,
+  };
+  const invoke = async (args: object) =>
+    (
+      await handleMcp(
+        request(token, undefined, { name: "add_expense", arguments: args }),
+      )
+    ).text();
+  await invoke(draft);
+  await invoke({ ...draft, confirmed: false });
+  expect(outbound.mock.calls.some(([url]) => url === createApi)).toBe(false);
+  expect(await invoke({ ...draft, confirmed: true })).toContain(
+    "history changed",
+  );
+  const [url, init] = outbound.mock.calls.at(-1)!;
+  expect(url).toBe(createApi);
+  expect(new Headers(init?.headers).get("X-Expense-Operation")).toBe("add");
+  const body = outbound.mock.calls.at(-2)?.[1]?.body;
+  if (!(body instanceof URLSearchParams))
+    throw new Error("Missing token exchange");
+  expect(body.get("resource")).toBe(createApi);
+  await expect(
+    verifyUser(
+      request(await sign(balanceApi, { act: { sub: exchangeClient } })),
+      createApi,
+    ),
+  ).rejects.toThrow();
 });
 
 test("unavailable ledgers do not hide other balances or look settled", () => {
