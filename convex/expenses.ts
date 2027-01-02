@@ -5,9 +5,10 @@ import {
   assertUsersConnection,
   getUsersSharedExpenses,
   pairBalance,
+  sharedExpenseItem,
 } from "./queries";
 import { findConnectionBetweenUsers, markLedgerChanged } from "./ledger";
-import { getMeDocument, getExpensesByUserId } from "./helpers";
+import { getMeDocument } from "./helpers";
 import { paginationOptsValidator } from "convex/server";
 import { calculateExpenseAmounts } from "../shared/expenseAmounts";
 import {
@@ -22,7 +23,6 @@ import {
   validLedgerEntry,
   LedgerReviewRequired,
   pairPending,
-  publicShare,
 } from "./expenseIndex";
 
 // Validator for updating an expense
@@ -37,17 +37,6 @@ const updateExpenseValidator = v.object({
   connectionId: v.id("user_connections"),
   paidBy: v.id("users"),
   splitEqually: v.boolean(),
-});
-
-// Get all expenses where the current user is either the owner or a participant
-export const getMyExpenses = query({
-  args: {},
-  handler: async (ctx) => {
-    const me = await getMeDocument(ctx);
-    const expenses = await getExpensesByUserId(ctx, me._id);
-
-    return { expenses };
-  },
 });
 
 async function requireParticipants(
@@ -108,7 +97,7 @@ export const searchSharedExpenses = query({
     const pairKey = participantKey(userId, otherUserId);
     const paidBy =
       payer === "mine" ? userId : payer === "theirs" ? otherUserId : undefined;
-    // Never show a partial history while the migration is running.
+    // Never show a partial history during an import.
     const indexing = await pairPending(ctx, userId, otherUserId);
     // Mirror Convex's tokenizer and stay within its 16-term limit.
     const terms = (search.match(/[\p{Alphabetic}\p{N}]+/gu) ?? [])
@@ -162,19 +151,14 @@ export const searchSharedExpenses = query({
           userBExpense.userId !== otherUserId
         )
           throw new Error("Expense does not belong to this connection");
-        return {
-          expense: publicExpense(expense),
-          userAExpense: publicShare(userAExpense),
-          userBExpense: publicShare(userBExpense),
-          balance: userAExpense.amountPaid - userAExpense.amountOwed,
-        };
+        return sharedExpenseItem(expense, userAExpense, userBExpense);
       }),
     );
     return { ...result, page, indexing, ledgerVersion };
   },
 });
 
-// Retained for previously deployed clients during the migration.
+// Keep the original response shape for open tabs and frontend rollback.
 export const getSharedExpenses = query({
   args: { connectionId: v.id("user_connections") },
   handler: async (ctx, args) => {
@@ -188,10 +172,11 @@ export const getSharedExpenses = query({
       throw new Error("Other user not found");
     }
 
-    const sharedExpenses = await getUsersSharedExpenses(ctx, {
-      userIdA: userId,
-      userIdB: otherUserId,
-    });
+    const sharedExpenses = await getUsersSharedExpenses(
+      ctx,
+      userId,
+      otherUserId,
+    );
 
     return {
       user: { _id: otherUser._id, name: otherUser.name },

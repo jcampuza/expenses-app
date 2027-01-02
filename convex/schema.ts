@@ -16,7 +16,7 @@ export default defineSchema({
     exchangeRate: v.optional(v.number()),
     conversionDate: v.optional(v.string()),
     updatedAt: v.optional(v.string()),
-    // Optional during backfill. Derived from the shares, name and category.
+    // Pending imports and quarantined records can lack derived fields.
     pairKey: v.optional(v.string()),
     searchText: v.optional(v.string()),
     dateMs: v.optional(v.number()),

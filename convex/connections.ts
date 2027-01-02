@@ -2,47 +2,16 @@ import { v } from "convex/values";
 import { query, mutation, type QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import {
-  getUserExpenseRows,
+  readVerifiedLedger,
   getUsersConnections,
   pairBalance,
 } from "./queries";
 import { getMeDocument } from "./helpers";
-import { LedgerReviewRequired, participantRows } from "./expenseIndex";
-
-export const getConnectionById = query({
-  args: { id: v.id("user_connections") },
-  returns: v.union(
-    v.object({
-      _id: v.id("user_connections"),
-      inviterUserId: v.id("users"),
-      inviteeUserId: v.id("users"),
-      acceptedAt: v.string(),
-    }),
-    v.null(),
-  ),
-  handler: async (ctx, args) => {
-    const me = await getMeDocument(ctx);
-    const connection = await ctx.db.get("user_connections", args.id);
-
-    if (!connection) {
-      return null;
-    }
-
-    if (
-      connection.inviterUserId !== me._id &&
-      connection.inviteeUserId !== me._id
-    ) {
-      throw new Error("Unauthorized to view this connection");
-    }
-
-    return {
-      _id: connection._id,
-      inviterUserId: connection.inviterUserId,
-      inviteeUserId: connection.inviteeUserId,
-      acceptedAt: connection.acceptedAt,
-    };
-  },
-});
+import {
+  LedgerReviewRequired,
+  participantRows,
+  sharesFor,
+} from "./expenseIndex";
 
 export const getConnectedUsers = query({
   args: { allowUnavailable: v.optional(v.boolean()) },
@@ -171,27 +140,18 @@ export const deleteConnection = mutation({
         ? connection.inviteeUserId
         : connection.inviterUserId;
 
-    const [myExpenseRows, otherExpenseRows] = await Promise.all([
-      getUserExpenseRows(ctx, me._id),
-      getUserExpenseRows(ctx, otherUserId),
-    ]);
-    const otherExpenseById = new Map(
-      otherExpenseRows.map((row) => [row.expenseId, row]),
+    const { entries } = await readVerifiedLedger(ctx, me._id, otherUserId);
+    // A malformed third share would be invisible to the two pair indexes.
+    await Promise.all(
+      entries.map(({ expense }) => sharesFor(ctx, expense._id)),
     );
-
-    const sharedExpenseDeletes = myExpenseRows.flatMap((myRow) => {
-      const otherRow = otherExpenseById.get(myRow.expenseId);
-      if (!otherRow) {
-        return [];
-      }
-
-      return [
-        ctx.db.delete("user_expenses", myRow._id),
-        ctx.db.delete("user_expenses", otherRow._id),
-        ctx.db.delete("expenses", myRow.expenseId),
-      ];
-    });
-    await Promise.all(sharedExpenseDeletes);
+    await Promise.all(
+      entries.flatMap(({ expense, mine, theirs }) => [
+        ctx.db.delete("user_expenses", mine._id),
+        ctx.db.delete("user_expenses", theirs._id),
+        ctx.db.delete("expenses", expense._id),
+      ]),
+    );
 
     // Finally, delete the connection
     await ctx.db.delete("user_connections", args.connectionId);

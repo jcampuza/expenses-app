@@ -1,6 +1,3 @@
-import { getUserExpenseRows } from "./queries";
-import { publicExpense } from "./expenseIndex";
-import { Id } from "./_generated/dataModel";
 import { type QueryCtx } from "./_generated/server";
 
 export const requireIdentity = async (
@@ -36,22 +33,4 @@ export const getMeDocument = async (ctx: QueryCtx) => {
   }
 
   return me;
-};
-
-export const getExpensesByUserId = async (
-  ctx: QueryCtx,
-  userId: Id<"users">,
-) => {
-  const userExpenses = await getUserExpenseRows(ctx, userId);
-  // Preserve the legacy by_user creation order across counterparties.
-  userExpenses.sort((a, b) => a._creationTime - b._creationTime);
-
-  const expenses = await Promise.all(
-    userExpenses.map(async (ue) => {
-      const expense = await ctx.db.get("expenses", ue.expenseId);
-      return expense && publicExpense(expense);
-    }),
-  );
-
-  return expenses;
 };

@@ -173,7 +173,7 @@ test("saved balances follow payer and split edits, deletion, audit and repair", 
   expect((await sum(alice.client, id)).totalBalance).toBe(0);
 });
 
-test("migration verifies balances after every batch including a live write", async () => {
+test("partial imports never expose a partial balance, even with a live write", async () => {
   const t = convexTest({ schema, modules, transactionLimits: true });
   const { alice, bob, id, a, b } = await makePair(t);
   await t.run((ctx) =>
@@ -207,10 +207,16 @@ test("migration verifies balances after every batch including a live write", asy
     });
     expect(result.more).toBe(i !== 11);
     if (i === 5) await add(bob.client, id, b, { totalCost: 20 });
-    expect((await sum(alice.client, id)).totalBalance).toBe(
-      569 * 5.005 - (i >= 5 ? 10 : 0),
-    );
+    if (result.more) {
+      await expect(sum(alice.client, id)).rejects.toThrow(/requires review/);
+      await expect(old(bob.client, id)).rejects.toThrow(/requires review/);
+      expect(
+        (await alice.client.query(connected, { allowUnavailable: true }))[0]
+          .totalBalance,
+      ).toBeNull();
+    }
   }
+  expect((await sum(alice.client, id)).totalBalance).toBe(569 * 5.005 - 10);
   expect(await audit()).toEqual({ status: "missing", count: 570 });
   expect((await audit(false)).status).toBe("rebuilt");
   expect((await audit()).status).toBe("verified");
@@ -219,6 +225,28 @@ test("migration verifies balances after every batch including a live write", asy
   );
 }, 15000);
 const old = (c: Reader, id: Cid) => c.query(oldQ, { connectionId: id });
+test("compatibility history reads only the selected pair's indexed records", async () => {
+  const t = convexTest({
+    schema,
+    modules,
+    transactionLimits: { documentsRead: 15 },
+  });
+  const { alice, bob, id, a } = await makePair(t);
+  const charlie = await createUser(t, "user_charlie", "Charlie");
+  const ac = await connect(alice.client, charlie.client, charlie.userId);
+  await add(alice.client, id, a, { name: "Shared" });
+  for (let i = 0; i < 20; i++)
+    await add(alice.client, ac, a, { name: "Other pair" });
+  for (const [client, total] of [
+    [alice.client, 50],
+    [bob.client, -50],
+  ] as const) {
+    const ledger = await old(client, id);
+    expect(ledger.items.map((row) => row.expense.name)).toEqual(["Shared"]);
+    expect(ledger.totalBalance).toBe(total);
+    expect(ledger.items[0].balance).toBe(total);
+  }
+});
 const names = (xs: Item[]) => xs.map((x) => x.expense.name);
 const byId = (xs: Item[], id: string) => xs.find((x) => x.expense._id === id);
 const page = (
@@ -329,6 +357,58 @@ test("searchSharedExpenses paginates in date order and validates args", async ()
   expect((await all(alice.client, id, "q".repeat(100))).items).toEqual([]);
 });
 
+test("removing a connection reads only that pair and leaves other histories intact", async () => {
+  const t = convexTest({
+    schema,
+    modules,
+    transactionLimits: { documentsRead: 15 },
+  });
+  const { alice, bob, id, a } = await makePair(t);
+  const charlie = await createUser(t, "user_charlie", "Charlie");
+  const ac = await connect(alice.client, charlie.client, charlie.userId);
+  const expense = await add(alice.client, id, a);
+  for (let i = 0; i < 20; i++) await add(alice.client, ac, a);
+  await bob.client.mutation(api.connections.deleteConnection, {
+    connectionId: id,
+  });
+  expect(await bob.client.query(connected, {})).toEqual([]);
+  expect((await sum(charlie.client, ac)).totalBalance).toBe(-1000);
+  await t.run(async (ctx) => {
+    expect(await ctx.db.get("expenses", expense._id)).toBeNull();
+    expect(
+      await ctx.db
+        .query("user_expenses")
+        .withIndex("by_expense", (q) => q.eq("expenseId", expense._id))
+        .first(),
+    ).toBeNull();
+  });
+});
+
+test("connection removal aborts on an extra share outside the pair", async () => {
+  const t = makeTest();
+  const { alice, id, a } = await makePair(t);
+  const charlie = await createUser(t, "user_charlie", "Charlie");
+  const expense = await add(alice.client, id, a);
+  await t.run((ctx) =>
+    ctx.db.insert("user_expenses", {
+      expenseId: expense._id,
+      userId: charlie.userId,
+      amountOwed: 0,
+      amountPaid: 0,
+    }),
+  );
+  await expect(
+    alice.client.mutation(api.connections.deleteConnection, {
+      connectionId: id,
+    }),
+  ).rejects.toThrow(/two distinct/);
+  await t.run(async (ctx) => {
+    expect(await ctx.db.get("user_connections", id)).toBeTruthy();
+    expect(await ctx.db.get("expenses", expense._id)).toBeTruthy();
+    expect(await ctx.db.query("user_expenses").take(4)).toHaveLength(3);
+  });
+});
+
 test("pending and quarantined expenses only block their own pair", async () => {
   const t = makeTest();
   const { alice, a, id } = await makePair(t);
@@ -353,6 +433,11 @@ test("pending and quarantined expenses only block their own pair", async () => {
     return expenseId;
   });
   expect((await page(alice.client, ac)).indexing).toBe(true);
+  await expect(
+    alice.client.mutation(api.connections.deleteConnection, {
+      connectionId: ac,
+    }),
+  ).rejects.toThrow(/requires review/);
   expect((await page(alice.client, id)).page).toHaveLength(1);
   const result = await t.mutation(internal.expenseIndex.backfill, {
     dryRun: false,
@@ -375,6 +460,10 @@ test("pending and quarantined expenses only block their own pair", async () => {
   await expect(alice.client.query(connected, {})).rejects.toThrow(
     /requires review/,
   );
+  await t.run((ctx) => ctx.db.delete("expenses", broken));
+  await expect(sum(alice.client, ac)).rejects.toThrow(/requires review/);
+  await expect(sum(charlie.client, ac)).rejects.toThrow(/requires review/);
+  expect((await sum(alice.client, id)).totalBalance).toBe(50);
 });
 
 test("quarantine clears all stale links, including fourth and later participants", async () => {
@@ -435,8 +524,10 @@ test("one-sided and orphaned share imports cannot silently change totals", async
   });
   expect((await sum(alice.client, id)).totalBalance).toBe(50);
   await t.run((ctx) => ctx.db.delete("expenses", expense._id));
-  for (const reader of [alice.client, bob.client])
+  for (const reader of [alice.client, bob.client]) {
     await expect(sum(reader, id)).rejects.toThrow(/requires review/);
+    await expect(old(reader, id)).rejects.toThrow(/requires review/);
+  }
 });
 
 test("ledger version invalidates navigation on another participant's writes", async () => {

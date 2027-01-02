@@ -73,7 +73,7 @@ Notes:
 
 - USD is the canonical currency for balances. If an expense is created in a foreign currency, the app looks up the most recent rate and stores both the original values and the converted USD values.
 - `pairKey` is the two participant user IDs sorted and joined with `:`. `dateMs` is `Date.parse(date)`. `searchText` joins the expense name and category. `indexState` is `undefined` while pending, `"ready"` after indexing, and `"quarantined"` when source data needs repair.
-- `user_expenses.otherUserId`, `expenses.pairKey`, `searchText`, `dateMs`, and `indexState` are optional during the rollout; new writes populate them in the same transaction. `publicExpense` and `publicShare` strip these internal fields from API responses. `user_expenses` rows with `otherUserId` unset mark a pair as pending for the legacy balance path.
+- New writes populate `user_expenses.otherUserId`, `expenses.pairKey`, `searchText`, `dateMs`, and `indexState` in the same transaction. Optional fields support imports and quarantine. `publicExpense` and `publicShare` strip these internal fields from API responses. Historical expenses without `splitEqually` still derive the split from their two shares.
 - Indexes support participant-scoped balances and pagination (`by_participants`, `by_pair_instant`, `by_pair_payer_instant`, `search_expenses`) and targeted currency/date lookups (`by_currency_and_date`).
 
 ## Backend Modules (Convex)
@@ -87,7 +87,7 @@ Notes:
 ### Connections and Invitations
 
 - `connections.getConnectedUsers`: Lists all paired users for the current user, with computed total balance per connection.
-- `connections.getConnectionById`: Returns connection details.
+- `connections.deleteConnection`: Verifies the selected pair's ledger and checks for extra shares before atomically deleting the connection, expenses and shares. Repair pending or inconsistent records first.
 - `invitations.getInvitation`: Validates an invitation token and returns inviter info.
 - `invitations.acceptInvitation`: Marks invitation as used and inserts `user_connections`.
 - `invitations.deleteExpiredInvitations` (internal): Used by cron to expire old invites.
@@ -102,44 +102,25 @@ Notes:
 - `expenses.updateExpense`:
   - Changing currency requires a new amount. An unchanged original amount and currency preserve the original conversion. Amount-only updates use the previous input currency. Writes preserve the explicit split choice even at zero.
   - Patches the `expenses` row and updates `user_expenses` amounts.
-- `expenses.getMyExpenses`: Convenience query for the current user’s expenses.
-- `expenses.getSharedExpenses`: Compatibility endpoint for existing clients during the search migration.
-- `expenses.getSharedSummary`: Returns the other participant, full balance and `ledgerVersion`. Summary, dashboard and MCP share `pairBalance`. With no pending shares, each initialized pair costs a constant number of reads; listing connections scales with connection count. During migration, pending shares require extra checks and missing totals trigger a verified scan. The dashboard opts into nullable balances via `allowUnavailable`; a ledger needing review suppresses the net total without hiding healthy pairs. Old clients fail closed. MCP represents unavailable balances with a null amount and `unavailable` direction.
+- `expenses.getSharedExpenses`: Older tabs and frontend rollback can request the full history. The endpoint uses the same pair indexes and validation as reconciliation. New clients use the summary and cursor queries.
+- `expenses.getSharedSummary`: Returns the other participant, full balance and `ledgerVersion`. Summary, dashboard and MCP share `pairBalance`. With no pending shares, each initialized pair costs a constant number of reads; listing connections scales with connection count. Pending or quarantined pairs are unavailable. When indexing is complete but a repair invalidated the saved total, a verified pair scan supplies it until reconciliation. The dashboard opts into nullable balances via `allowUnavailable`; a ledger needing review suppresses the net total without hiding healthy pairs. Old clients fail closed. MCP represents unavailable balances with a null amount and `unavailable` direction.
 - `ledger.markLedgerChanged`: Add, edit and delete update the connection's signed USD balance and revision in the same transaction as the expense and shares. The invitee sees the inverse. The accumulated floating-point correction preserves fractional cents; rounding happens at display. Backfill invalidates affected totals. Expenses and shares remain authoritative. Direct database edits bypass maintenance: pause access for imports, invalidate affected totals first, reindex and reconcile before reopening. Run the audit below after imports, repairs or changes to accounting logic. There is no nightly scan.
 - `expenses.searchSharedExpenses`: Validates membership, derives a sorted participant key, and verifies both shares on every returned expense. The app requests 25 rows; the API accepts 1–50. Following [Convex manual pagination](https://docs.convex.dev/database/pagination#paginating-manually), the client passes `continueCursor` back as `paginationOpts.cursor` until `isDone`. Each later subscription ends after its first result. The feed accepts only matching ledger versions; loaded cards stay in memory while browsing.
 - Browsing sorts by timestamp, then creation time (both newest first), with a separate payer index. Search uses Convex relevance order across names and categories with the same participant and payer constraints. The final word matches prefixes. Convex can match any term and does not provide Fuse-style typo tolerance. Search input is capped at 100 characters and uses the first 16 terms, up to 32 characters each. The text index has a 1,024-result scan limit; use ordinary date pagination for complete exports.
 
 ### Expense index rollout
 
-The rollout is additive and backwards compatible: keep `expenses.getSharedExpenses`, the optional fields, and the legacy balance path until the migration and all clients are complete. New inserts, edits, and the internal backfill write the derived fields atomically; imports that bypass mutations must populate them or run the backfill. Pending pairs show an indexing message and use the legacy calculation.
+Production and shared preview completed the [#51 rollout](https://github.com/jcampuza/expenses-app/blob/7cab1ceb426a4e6b613919a12feb54b76dca31a4/docs/architecture.md#expense-index-rollout). For an older deployment that must stay available during backfill, use that pinned backend and procedure first, substituting the intended deployment in every command. [MCP staging](vercel-mcp.md#reproduce-a-deployment) has a separate gateway-first release. Vercel frontend rollback leaves Convex and its data in place.
 
-First deploy the backend to the shared preview with a preview-only key and verify the target `blessed-cuttlefish-661`. Run the migration and checks below against that deployment, substituting its name in every command. Vercel previews skip the backend deploy. The new UI requires the new backend (`allowUnavailable`, summary and search). The separate [MCP staging deployment](vercel-mcp.md#reproduce-a-deployment) has its own gateway-first sequence.
+For imports and repairs, verify the target, take a private backup and record counts and balances before writes. Use an authenticated CLI without a deploy key. Replace `<target>` and `<id>` below.
 
-Production runbook:
+```sh
+bunx convex run --deployment <target> expenseIndex:backfill '{"dryRun":true}'
+bunx convex run --deployment <target> balances:reconcile '{"connectionId":"<id>","dryRun":true}'
+```
 
-1. **Pin and check the commit.** From a clean checkout of the exact commit SHA (`bun install --frozen-lockfile`), run `bun run check`, `bun run test`, and `bunx playwright test`. Keep other production releases paused during this rollout.
-2. **Verify the target and back up first.** With a Production-scoped `CONVEX_DEPLOY_KEY`, run `bunx convex deploy --dry-run` and verify the printed target is `https://dutiful-elk-562.convex.cloud`. Stop on any mismatch. In a separate authenticated CLI session without a deploy key run `bunx convex export --deployment dutiful-elk-562 --path <private-path.zip>` (add `--include-file-storage` if needed). Verify the archive and keep it private. Capture baseline expense and share counts and both participants' balances. Record the current Vercel production deployment for rollback.
-3. **Deploy the backend only** with the verified production key:
-   ```sh
-   bunx convex deploy --message "expense index backend <sha>"
-   ```
-   Do not pass `--cmd`: this pushes only Convex functions, indexes, and schema. Do not use a Vercel production deployment for this step because it also publishes the frontend.
-   Use the separate authenticated CLI session without a deploy key for the remaining commands.
-4. **Dry run.** The dry run checks the next 50 expenses missing `indexState` and writes nothing; it returns `{ count, more, invalid }`:
-   ```sh
-   bunx convex run --deployment dutiful-elk-562 expenseIndex:backfill '{"dryRun":true}'
-   ```
-5. **Backfill.** Repeat until `more` is false, recording `invalid` IDs from each batch:
-   ```sh
-   bunx convex run --deployment dutiful-elk-562 expenseIndex:backfill '{"dryRun":false}'
-   ```
-   Each batch atomically sets `otherUserId` on both shares and `pairKey`, `searchText`, `dateMs`, and `indexState: "ready"` on the expense. Invalid dates, shares, or payers are quarantined so other rows progress; repair the source data and retry each ID with `{"dryRun":false,"retryId":"<expense ID>"}`. The same targeted rebuild repairs stale derived fields after an import.
-6. **Initialize and verify balances before merge.** Confirm the final index dry run returns `count: 0`, `more: false`, and `invalid: []` and the `by_index_state` range for `quarantined` is empty. Run the following audit for each connection ID in `user_connections`:
-   ```sh
-   bunx convex run --deployment dutiful-elk-562 balances:reconcile '{"connectionId":"<id>","dryRun":true}'
-   ```
-   Expect `missing` during initialization or `verified` for an existing total. Stop on an unexpected count, `mismatch`, or validation error. Investigate against the baseline and the legacy ledger before repairing. For missing totals or approved repairs, repeat with `"dryRun":false`, then dry-run again and require `verified`. Each transaction validates a single pair's expenses and both sets of shares. This audit is intended for histories that fit the [transaction limits](https://docs.convex.dev/production/state/limits#transactions); introduce a revision-checked batched audit before a pair approaches 32,000 scanned documents or 16 MiB. Confirm both participants' totals match `expenses.getSharedExpenses` and the baseline, accounting for concurrent writes. Only then merge the frontend cutover. The normal Vercel production build re-runs the production Convex deploy and publishes the frontend; preview deployments do not update Convex automatically and use the staging backend.
-7. **Rollback and abort recovery.** Vercel Instant Rollback restores the previous web deployment and leaves Convex functions, schema and data in place. Retain the compatible backend and resume interrupted batches from the pinned commit. Legacy dashboards cannot represent a missing balance: one invalid ledger can make the whole dashboard unavailable to its participants. On any invalid row, pause release and repair and retry immediately, including during an abort. Verify both clients before resuming. Rebuilding the old backend can fail schema validation once derived fields exist. If a destructive data restore is unavoidable, take a fresh backup first and reconcile intervening writes; restore into the compatible backend and rerun verification and backfill.
+1. The first command checks the next 50 pending expenses. Investigate invalid rows. Apply approved batches with `dryRun:false` until `more:false`. Repair quarantined source rows and pass `retryId` to rebuild an individual expense. Require zero pending and quarantined expenses.
+2. Audit each affected connection with the second command. Investigate unexpected counts or `mismatch` against the backup. For `missing` totals or approved repairs, rerun with `dryRun:false`, then require `verified` on a fresh dry run. Check both participants' balances against the baseline, accounting for live writes. A full pair audit must fit the [transaction limits](https://docs.convex.dev/production/state/limits#transactions) of 32,000 documents and 16 MiB.
 
 ### Exchange Rates
 

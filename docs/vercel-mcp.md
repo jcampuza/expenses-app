@@ -54,12 +54,17 @@ permissions without independent, per-grant authorization.
   --prod`. Running from the repository root selects the web app build.
 - Verify `/.well-known/oauth-protected-resource/mcp` and `get_balance` on the
   staging host. Remove the temporary directory afterward.
-- Then use `bunx convex deploy --env-file <private-file>` with a deploy key
+- For a deployment predating the expense index, first use the #51 backend
+  (`7cab1ce`) for the following migration so balances remain available.
+  Then deploy the current backend after verifying the migration.
+- Use `bunx convex deploy --env-file <private-file>` with a deploy key
   scoped to `dev/vercel-mcp`. Verify the target against `mcpTrialUrl` with
   `--dry-run` first. Follow the [expense migration](architecture.md#expense-index-rollout)
   on that **isolated deployment**, substituting its deployment name for the
   production target. Repeat the client checks and keep the compatible gateway.
 
-Before production: test the intended ChatGPT/Claude clients and device flows,
-add rate limits, bound the balance scans, implement user-facing grant
-revocation, and review production WorkOS scopes and resource indicators.
+Before production: retest ChatGPT on web and mobile, add rate limits,
+implement user-facing grant revocation, and review production WorkOS scopes
+and resource indicators. The existing `balances:read` permission covers
+balances only. Require separate authorization before exposing individual
+expenses or allowing writes.

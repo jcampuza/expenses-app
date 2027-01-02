@@ -261,7 +261,7 @@ test("rejects unauthenticated and unknown users before persistence", async () =>
   await expect(
     t.query(api.user.getCurrentUserAuthenticated, {}),
   ).rejects.toThrow(/Not authenticated/);
-  await expect(t.query(api.expenses.getMyExpenses, {})).rejects.toThrow(
+  await expect(t.query(api.connections.getConnectedUsers, {})).rejects.toThrow(
     /Not authenticated/,
   );
 
@@ -275,9 +275,9 @@ test("rejects unauthenticated and unknown users before persistence", async () =>
   await expect(
     unknown.query(api.user.getCurrentUserAuthenticated, {}),
   ).rejects.toThrow(/User not found/);
-  await expect(unknown.query(api.expenses.getMyExpenses, {})).rejects.toThrow(
-    /User not found/,
-  );
+  await expect(
+    unknown.query(api.connections.getConnectedUsers, {}),
+  ).rejects.toThrow(/User not found/);
 });
 
 test("never links accounts automatically by email", async () => {
@@ -313,12 +313,8 @@ test("never links accounts automatically by email", async () => {
   expect(
     (await second.query(api.user.getCurrentUserAuthenticated, {}))._id,
   ).toBe(secondResult.userId);
-  expect(await first.query(api.expenses.getMyExpenses, {})).toEqual({
-    expenses: [],
-  });
-  expect(await second.query(api.expenses.getMyExpenses, {})).toEqual({
-    expenses: [],
-  });
+  expect(await first.query(api.connections.getConnectedUsers, {})).toEqual([]);
+  expect(await second.query(api.connections.getConnectedUsers, {})).toEqual([]);
 });
 
 test("legacy indexing is gated, resumable and preserves the ledger", async () => {
@@ -346,10 +342,9 @@ test("legacy indexing is gated, resumable and preserves the ledger", async () =>
   expect(
     await t.mutation(internal.expenseIndex.backfill, { dryRun: true }),
   ).toEqual({ count: 1, more: false, invalid: [] });
-  expect(
-    (await alice.query(api.expenses.getSharedSummary, { connectionId }))
-      .totalBalance,
-  ).toBe(40);
+  await expect(
+    alice.query(api.expenses.getSharedSummary, { connectionId }),
+  ).rejects.toThrow(/requires review/);
   expect(await search()).toMatchObject({ indexing: true, page: [] });
   expect(
     await t.mutation(internal.expenseIndex.backfill, { dryRun: false }),
@@ -361,6 +356,10 @@ test("legacy indexing is gated, resumable and preserves the ledger", async () =>
     connectionId,
     dryRun: false,
   });
+  expect(
+    (await alice.query(api.expenses.getSharedSummary, { connectionId }))
+      .totalBalance,
+  ).toBe(40);
   const after = await dataState(t);
   expect(after.expenses).toEqual(before.expenses);
   expect(after.shares).toEqual(before.shares);
@@ -506,7 +505,7 @@ test("isolates connections, expenses, and accounts across WorkOS identities", as
     charlie.query(api.expenses.getSharedExpenses, { connectionId }),
   ).rejects.toThrow(/Unauthorized/);
   await expect(
-    charlie.query(api.connections.getConnectionById, { id: connectionId }),
+    charlie.query(api.expenses.getSharedSummary, { connectionId }),
   ).rejects.toThrow(/Unauthorized/);
   await expect(
     charlie.mutation(api.expenses.addExpense, {
@@ -546,9 +545,6 @@ test("isolates connections, expenses, and accounts across WorkOS identities", as
     charlie.mutation(api.connections.deleteConnection, { connectionId }),
   ).rejects.toThrow(/Unauthorized/);
 
-  expect(await charlie.query(api.expenses.getMyExpenses, {})).toEqual({
-    expenses: [],
-  });
   expect(await charlie.query(api.connections.getConnectedUsers, {})).toEqual(
     [],
   );
@@ -561,9 +557,9 @@ test("isolates connections, expenses, and accounts across WorkOS identities", as
   const twin = await duplicateEmail.mutation(api.user.persist, {});
   expect(twin.status).toBe("created");
   expect(twin.userId).not.toBe(a);
-  expect(await duplicateEmail.query(api.expenses.getMyExpenses, {})).toEqual({
-    expenses: [],
-  });
+  await expect(
+    duplicateEmail.query(api.expenses.getSharedSummary, { connectionId }),
+  ).rejects.toThrow(/Unauthorized/);
   await expect(
     duplicateEmail.query(api.expenses.getSharedExpenses, { connectionId }),
   ).rejects.toThrow(/Unauthorized/);
