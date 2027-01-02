@@ -95,11 +95,14 @@ Notes:
 ### Expenses and Balances
 
 - `expenses.addExpense`:
+  - The web form reuses a random `requestId` and timestamp when retrying unchanged input. `expense_requests` indexes receipts by user and request ID. The same transaction checks a digest of the submitted fields and stores the resulting expense ID. A replay returns the original unchanged expense, or fails if it was edited or deleted. Receipts retain IDs and the digest after deletion to prevent resurrection. Older clients without a request ID use the original create path.
+  - For a fresh request, check the pair and payer index for the same UTC day, case-insensitive trimmed name, original amount and currency. A possible duplicate requires explicit confirmation. This is a warning, since separate purchases can have identical details.
   - Validates the connection includes the current user.
   - If `currency !== "USD"`, finds latest `exchange_rates` for that currency.
   - Converts to USD via `usd = originalTotal / rate` (rate is foreign units per USD).
   - Inserts an `expenses` row and two `user_expenses` rows (payer and non-payer), calculating `amountPaid`/`amountOwed` depending on `splitEqually`.
 - `expenses.updateExpense`:
+  - Edits and deletes compare the `expectedRevision` captured when opening the dialog with the expense revision. Missing values mean zero. Each edit increments it atomically; stale drafts must reopen before saving or deleting. Older tabs must reload to modify an expense that already has a nonzero revision.
   - Changing currency requires a new amount. An unchanged original amount and currency preserve the original conversion. Amount-only updates use the previous input currency. Writes preserve the explicit split choice even at zero.
   - Patches the `expenses` row and updates `user_expenses` amounts.
 - `expenses.getSharedExpenses`: Older tabs and frontend rollback can request the full history. The endpoint uses the same pair indexes and validation as reconciliation. New clients use the summary and cursor queries.
@@ -109,6 +112,8 @@ Notes:
 - Browsing sorts by timestamp, then creation time (both newest first), with a separate payer index. Search uses Convex relevance order across names and categories with the same participant and payer constraints. The final word matches prefixes. Convex can match any term and does not provide Fuse-style typo tolerance. Search input is capped at 100 characters and uses the first 16 terms, up to 32 characters each. The text index has a 1,024-result scan limit; use ordinary date pagination for complete exports.
 
 ### Expense index rollout
+
+**Rollback boundary for #55:** Keep the current Convex backend and use a frontend that sends `expectedRevision` for edits and deletes. A frontend older than #55 can still read the ledger, but cannot edit or delete an expense after its first revision. Reloading that older deployment will not restore those operations. If no compatible rollback exists, fix forward or redeploy the last working UI with the #55 revision handling retained. Never disable the stale-write check to accommodate an older client.
 
 Production and shared preview completed the [#51 rollout](https://github.com/jcampuza/expenses-app/blob/7cab1ceb426a4e6b613919a12feb54b76dca31a4/docs/architecture.md#expense-index-rollout). For an older deployment that must stay available during backfill, use that pinned backend and procedure first, substituting the intended deployment in every command. [MCP staging](vercel-mcp.md#reproduce-a-deployment) has a separate gateway-first release. Vercel frontend rollback leaves Convex and its data in place.
 

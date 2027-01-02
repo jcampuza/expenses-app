@@ -1,5 +1,14 @@
-import { query, mutation, type QueryCtx } from "./_generated/server";
-import { v } from "convex/values";
+import {
+  query,
+  mutation,
+  type QueryCtx,
+  type MutationCtx,
+} from "./_generated/server";
+import { ConvexError, v, type Infer } from "convex/values";
+import {
+  duplicateExpenseMessage,
+  staleExpenseMessage,
+} from "../shared/expenseWrites";
 import { Doc, Id } from "./_generated/dataModel";
 import {
   assertUsersConnection,
@@ -28,6 +37,7 @@ import {
 // Validator for updating an expense
 const updateExpenseValidator = v.object({
   id: v.id("expenses"),
+  expectedRevision: v.optional(v.number()),
   name: v.optional(v.string()),
   date: v.optional(v.string()), // ISO string
   totalCost: v.optional(v.number()),
@@ -265,18 +275,54 @@ async function costFields(
   };
 }
 
-// Add a new expense
+const createFields = {
+  name: v.string(),
+  date: v.string(), // ISO string
+  totalCost: v.number(),
+  currency: v.string(),
+  category: v.optional(v.string()),
+  connectionId: v.id("user_connections"),
+  paidBy: v.id("users"),
+  splitEqually: v.boolean(),
+  requestId: v.optional(v.string()),
+  allowDuplicate: v.optional(v.boolean()),
+};
+const createValidator = v.object(createFields);
+type CreateInput = Infer<typeof createValidator>;
+
+export async function possibleDuplicate(
+  ctx: QueryCtx,
+  connection: Doc<"user_connections">,
+  args: CreateInput,
+) {
+  const start = Math.floor(Date.parse(args.date) / 86400000) * 86400000;
+  if (!Number.isFinite(start)) throw new Error("Invalid expense date");
+  const key = participantKey(
+    connection.inviterUserId,
+    connection.inviteeUserId,
+  );
+  const rows = ctx.db
+    .query("expenses")
+    .withIndex("by_pair_payer_instant", (q) =>
+      q
+        .eq("pairKey", key)
+        .eq("paidBy", args.paidBy)
+        .gte("dateMs", start)
+        .lt("dateMs", start + 86400000),
+    );
+  for await (const row of rows) {
+    if (
+      (row.originalCurrency ?? row.currency) === args.currency &&
+      (row.originalTotalCost ?? row.totalCost) === args.totalCost &&
+      row.name.trim().toLowerCase() === args.name.trim().toLowerCase()
+    )
+      return true;
+  }
+  return false;
+}
+
 export const addExpense = mutation({
-  args: v.object({
-    name: v.string(),
-    date: v.string(), // ISO string
-    totalCost: v.number(),
-    currency: v.string(),
-    category: v.optional(v.string()),
-    connectionId: v.id("user_connections"),
-    paidBy: v.id("users"),
-    splitEqually: v.boolean(),
-  }),
+  args: createValidator,
   returns: v.object({
     _id: v.id("expenses"),
     _creationTime: v.number(),
@@ -292,76 +338,172 @@ export const addExpense = mutation({
     exchangeRate: v.optional(v.number()),
     conversionDate: v.optional(v.string()),
     updatedAt: v.optional(v.string()),
+    revision: v.optional(v.number()),
   }),
   handler: async (ctx, args) => {
-    const { userId, otherUserId, connection } = await requireParticipants(
+    const { userId, connection } = await requireParticipants(
       ctx,
       args.connectionId,
     );
-    if (args.paidBy !== userId && args.paidBy !== otherUserId) {
-      throw new Error("Payer must be a participant in this connection");
-    }
-
-    // Determine payer and non-payer
-    const payerId = args.paidBy;
-    const nonPayerId = payerId === userId ? otherUserId : userId;
-
-    const expenseData = {
-      name: args.name,
-      date: args.date,
-      category: args.category,
-      ...(await costFields(ctx, args)),
-      splitEqually: args.splitEqually,
-      currency: "USD",
-      paidBy: payerId,
-    };
-
-    await markLedgerChanged(ctx, connection, { next: expenseData });
-
-    // Create the expense record
-    const expenseId = await ctx.db.insert("expenses", {
-      ...expenseData,
-      ...indexFields(expenseData, payerId, nonPayerId),
-    });
-
-    // Create user_expenses records for both participants (using USD amounts)
-    const payerAmounts = calculateExpenseAmounts(
-      expenseData.totalCost,
-      args.splitEqually,
-      true,
-    );
-    const nonPayerAmounts = calculateExpenseAmounts(
-      expenseData.totalCost,
-      args.splitEqually,
-      false,
-    );
-
-    await Promise.all([
-      ctx.db.insert("user_expenses", {
-        userId: payerId,
-        otherUserId: nonPayerId,
-        expenseId: expenseId,
-        ...payerAmounts,
-      }),
-      ctx.db.insert("user_expenses", {
-        userId: nonPayerId,
-        otherUserId: payerId,
-        expenseId: expenseId,
-        ...nonPayerAmounts,
-      }),
-    ]);
-
-    const newExpense = await ctx.db.get("expenses", expenseId);
-    if (!newExpense || newExpense.splitEqually === undefined) {
-      throw new Error("Failed to create expense");
-    }
-
-    return {
-      ...publicExpense(newExpense),
-      splitEqually: newExpense.splitEqually,
-    };
+    if (
+      args.requestId !== undefined &&
+      !/^[a-zA-Z0-9_-]{1,100}$/.test(args.requestId)
+    )
+      throw new ConvexError("Invalid submission ID");
+    return createExpense(ctx, userId, connection, args);
   },
 });
+
+export async function createExpense(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  connection: Doc<"user_connections">,
+  args: CreateInput,
+  expectedLedgerVersion?: number,
+) {
+  if (
+    connection._id !== args.connectionId ||
+    (userId !== connection.inviterUserId && userId !== connection.inviteeUserId)
+  )
+    throw new Error("Unauthorized");
+  const otherUserId =
+    connection.inviterUserId === userId
+      ? connection.inviteeUserId
+      : connection.inviterUserId;
+  if (args.paidBy !== userId && args.paidBy !== otherUserId) {
+    throw new Error("Payer must be a participant in this connection");
+  }
+  const { requestId } = args;
+  const fingerprint = requestId
+    ? await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(
+          JSON.stringify([
+            connection._id,
+            args.name,
+            args.date,
+            args.totalCost,
+            args.currency,
+            args.category,
+            args.paidBy,
+            args.splitEqually,
+          ]),
+        ),
+      )
+    : undefined;
+  if (requestId && fingerprint) {
+    const prior = await ctx.db
+      .query("expense_requests")
+      .withIndex("by_user_request", (q) =>
+        q.eq("userId", userId).eq("requestId", requestId),
+      )
+      .unique();
+    if (prior) {
+      const stored = new Uint8Array(prior.fingerprint);
+      if (!new Uint8Array(fingerprint).every((byte, i) => byte === stored[i]))
+        throw new ConvexError(
+          "Submission ID already used for another expense.",
+        );
+      const existing = await ctx.db.get("expenses", prior.expenseId);
+      if (
+        !existing ||
+        existing.pairKey !== participantKey(userId, otherUserId) ||
+        existing.indexState !== "ready" ||
+        existing.splitEqually === undefined ||
+        existing.revision
+      )
+        throw new ConvexError(
+          "This submission was already recorded and later changed or deleted.",
+        );
+      return {
+        ...publicExpense(existing),
+        splitEqually: existing.splitEqually,
+      };
+    }
+  }
+  if (
+    expectedLedgerVersion !== undefined &&
+    expectedLedgerVersion !== (connection.ledgerVersion ?? 0)
+  )
+    throw new ConvexError("History changed. Preview again.");
+  if (
+    requestId &&
+    !args.allowDuplicate &&
+    (await possibleDuplicate(ctx, connection, args))
+  )
+    throw new ConvexError(duplicateExpenseMessage);
+
+  // Determine payer and non-payer
+  const payerId = args.paidBy;
+  const nonPayerId = payerId === userId ? otherUserId : userId;
+
+  const expenseData = {
+    name: args.name,
+    date: args.date,
+    category: args.category,
+    ...(await costFields(ctx, args)),
+    splitEqually: args.splitEqually,
+    currency: "USD",
+    paidBy: payerId,
+  };
+
+  await markLedgerChanged(ctx, connection, { next: expenseData });
+
+  // Create the expense record
+  const expenseId = await ctx.db.insert("expenses", {
+    ...expenseData,
+    ...indexFields(expenseData, payerId, nonPayerId),
+  });
+
+  // Create user_expenses records for both participants (using USD amounts)
+  const payerAmounts = calculateExpenseAmounts(
+    expenseData.totalCost,
+    args.splitEqually,
+    true,
+  );
+  const nonPayerAmounts = calculateExpenseAmounts(
+    expenseData.totalCost,
+    args.splitEqually,
+    false,
+  );
+
+  await Promise.all([
+    ctx.db.insert("user_expenses", {
+      userId: payerId,
+      otherUserId: nonPayerId,
+      expenseId: expenseId,
+      ...payerAmounts,
+    }),
+    ctx.db.insert("user_expenses", {
+      userId: nonPayerId,
+      otherUserId: payerId,
+      expenseId: expenseId,
+      ...nonPayerAmounts,
+    }),
+  ]);
+
+  const newExpense = await ctx.db.get("expenses", expenseId);
+  if (!newExpense || newExpense.splitEqually === undefined) {
+    throw new Error("Failed to create expense");
+  }
+
+  if (requestId && fingerprint)
+    await ctx.db.insert("expense_requests", {
+      userId,
+      requestId,
+      fingerprint,
+      expenseId,
+    });
+  return {
+    ...publicExpense(newExpense),
+    splitEqually: newExpense.splitEqually,
+  };
+}
+
+function checkRevision(expense: Doc<"expenses">, expected = 0) {
+  if ((expense.revision ?? 0) !== expected)
+    throw new ConvexError(staleExpenseMessage);
+}
 
 // Update an existing expense
 export const updateExpense = mutation({
@@ -393,6 +535,7 @@ export const updateExpense = mutation({
     if (!participantIds.includes(args.paidBy)) {
       throw new Error("Payer must be a participant in this connection");
     }
+    checkRevision(existingExpense, args.expectedRevision);
 
     const updateData = {
       category: args.category ?? existingExpense.category,
@@ -403,6 +546,7 @@ export const updateExpense = mutation({
       name: args.name ?? existingExpense.name,
       date: args.date ?? existingExpense.date,
       updatedAt: new Date().toISOString(),
+      revision: (existingExpense.revision ?? 0) + 1,
     };
 
     await markLedgerChanged(ctx, connection, {
@@ -451,7 +595,7 @@ export const updateExpense = mutation({
 
 // Delete an expense
 export const deleteExpense = mutation({
-  args: { id: v.id("expenses") },
+  args: { id: v.id("expenses"), expectedRevision: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const me = await getMeDocument(ctx);
 
@@ -472,6 +616,7 @@ export const deleteExpense = mutation({
     if (!other) throw new Error("Expected two distinct participants");
     const connection = await findConnectionBetweenUsers(ctx, me._id, other);
     if (!connection) throw new Error("Connection not found");
+    checkRevision(existingExpense, args.expectedRevision);
     await markLedgerChanged(ctx, connection, { previous: userExpenses });
 
     await Promise.all([

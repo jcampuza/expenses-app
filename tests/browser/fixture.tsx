@@ -30,6 +30,8 @@ import {
 import "@/styles/globals.css";
 import { expensePageSize as PAGE_SIZE } from "../../shared/expenseSearch";
 import { calculateExpenseAmounts } from "../../shared/expenseAmounts";
+import { ConvexError } from "convex/values";
+import { duplicateExpenseMessage } from "../../shared/expenseWrites";
 
 const params = new URLSearchParams(window.location.search);
 const me = params.get("user") === "other" ? "other" : "me";
@@ -49,6 +51,7 @@ function makeItem(
     originalCurrency?: string;
     originalTotalCost?: number;
     updatedAt?: string;
+    revision?: number;
     splitEqually?: boolean;
   } = {},
 ) {
@@ -73,6 +76,7 @@ type SharedExpenseItem = ReturnType<typeof makeItem>;
 
 const defaultItems: SharedExpenseItem[] = [
   makeItem("expense-1", "Coffee", "me", {
+    revision: 3,
     category: "Coffee",
     ...(params.has("mxn")
       ? { originalCurrency: "MXN", originalTotalCost: 150 }
@@ -221,6 +225,20 @@ const client = {
   async mutation(mutation: FunctionReference<"mutation">, args: unknown) {
     const name = getFunctionName(mutation);
     setLastMutation({ name, args });
+    if (params.has("holdAdd") && name === "expenses:addExpense") {
+      await new Promise<void>((resolve) =>
+        window.addEventListener("fixture:finish-add", () => resolve(), {
+          once: true,
+        }),
+      );
+      params.delete("holdAdd");
+    }
+    if (
+      params.has("duplicate") &&
+      name === "expenses:addExpense" &&
+      !(args as { allowDuplicate?: boolean }).allowDuplicate
+    )
+      throw new ConvexError(duplicateExpenseMessage);
     if (name.startsWith("expenses:")) ledgerVersion++;
     if (name === "expenses:addExpense" || name === "expenses:updateExpense") {
       const input = args as {

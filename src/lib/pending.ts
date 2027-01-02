@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import { ConvexError } from "convex/values";
 
 export function createPendingFn<Args extends unknown[], Result>(
   fn: (...args: Args) => Promise<Result>,
@@ -16,7 +17,11 @@ export function createPendingFn<Args extends unknown[], Result>(
       return { ok: true, value: result };
     } catch (err) {
       const message =
-        err instanceof Error ? err.message : "An unknown error occurred";
+        err instanceof ConvexError && typeof err.data === "string"
+          ? err.data
+          : err instanceof Error
+            ? err.message
+            : "An unknown error occurred";
       setError(message);
       return { ok: false, error: message };
     } finally {
