@@ -6,7 +6,8 @@ import {
 } from "./_generated/server";
 import { v } from "convex/values";
 import { getMeDocument } from "./helpers";
-import { findConnectionBetweenUsers } from "./queries";
+import { emptyBalance, findConnectionBetweenUsers } from "./ledger";
+import { participantKey } from "./expenseIndex";
 
 function generateInvitationToken() {
   const bytes = new Uint8Array(32);
@@ -219,8 +220,14 @@ export const acceptInvitation = mutation({
       isUsed: true,
     });
 
-    // Create a connection between the users
+    // Never initialize a pre-existing imported history to zero.
+    const key = participantKey(inviter._id, me._id);
+    const prior = await ctx.db
+      .query("expenses")
+      .withIndex("by_pair_instant", (q) => q.eq("pairKey", key))
+      .first();
     await ctx.db.insert("user_connections", {
+      inviterBalance: prior ? undefined : emptyBalance,
       inviterUserId: inviter._id,
       inviteeUserId: me._id,
       acceptedAt: new Date().toISOString(),

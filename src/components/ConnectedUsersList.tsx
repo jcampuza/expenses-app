@@ -1,6 +1,7 @@
 import { For, Show } from "solid-js";
 import { buttonVariants } from "@/components/ui/button";
 import { formatDollars } from "@/lib/utils";
+import { displayedDollars } from "../../shared/dollars";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -46,53 +47,68 @@ export const ConnectionsEmpty = () => {
 export function ConnectionListItem(props: {
   connectionId: Id<"user_connections">;
   name: string;
-  totalBalance: number;
+  totalBalance: number | null;
 }) {
+  const balance = () => displayedDollars(props.totalBalance ?? 0);
   return (
     <li>
-      <a
-        href={`/dashboard/connection/${props.connectionId}`}
-        class="block transform rounded-lg border border-border bg-card p-4 shadow-sm transition-[transform,box-shadow] hover:scale-[1.01] hover:shadow-md motion-reduce:transition-none motion-reduce:hover:scale-100"
-      >
-        <div class="flex items-center justify-between">
-          <div class="flex items-center gap-3">
-            {props.totalBalance > 0 ? (
-              <div class="flex h-10 w-10 items-center justify-center rounded-full bg-success/10 text-success">
-                <Icon icon={TrendingUp} class="h-5 w-5" />
-              </div>
-            ) : props.totalBalance < 0 ? (
-              <div class="flex h-10 w-10 items-center justify-center rounded-full bg-destructive/10 text-destructive">
-                <Icon icon={TrendingDown} class="h-5 w-5" />
-              </div>
-            ) : (
-              <div class="flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                <Icon icon={CheckCircle} class="h-5 w-5" />
-              </div>
-            )}
-            <div>
-              <h3 class="font-medium">{props.name}</h3>
-              {props.totalBalance > 0 ? (
-                <p class="text-sm text-success">
-                  Owes you {formatDollars(Math.abs(props.totalBalance))}
-                </p>
-              ) : props.totalBalance < 0 ? (
-                <p class="text-sm text-destructive">
-                  You owe {formatDollars(Math.abs(props.totalBalance))}
-                </p>
-              ) : (
-                <p class="text-sm text-muted-foreground">All debts settled</p>
-              )}
-            </div>
+      <Show
+        when={props.totalBalance !== null}
+        fallback={
+          <div class="rounded-lg border p-4">
+            <h3 class="font-medium">{props.name}</h3>
+            <p class="text-sm text-muted-foreground">
+              Balance unavailable — this ledger needs review.
+            </p>
           </div>
-          <Icon icon={ArrowUpRight} class="h-5 w-5 text-muted-foreground" />
-        </div>
-      </a>
+        }
+      >
+        <a
+          href={`/dashboard/connection/${props.connectionId}`}
+          class="block transform rounded-lg border border-border bg-card p-4 shadow-sm transition-[transform,box-shadow] hover:scale-[1.01] hover:shadow-md motion-reduce:transition-none motion-reduce:hover:scale-100"
+        >
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-3">
+              {balance() > 0 ? (
+                <div class="flex h-10 w-10 items-center justify-center rounded-full bg-success/10 text-success">
+                  <Icon icon={TrendingUp} class="h-5 w-5" />
+                </div>
+              ) : balance() < 0 ? (
+                <div class="flex h-10 w-10 items-center justify-center rounded-full bg-destructive/10 text-destructive">
+                  <Icon icon={TrendingDown} class="h-5 w-5" />
+                </div>
+              ) : (
+                <div class="flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                  <Icon icon={CheckCircle} class="h-5 w-5" />
+                </div>
+              )}
+              <div>
+                <h3 class="font-medium">{props.name}</h3>
+                {balance() > 0 ? (
+                  <p class="text-sm text-success">
+                    Owes you {formatDollars(balance())}
+                  </p>
+                ) : balance() < 0 ? (
+                  <p class="text-sm text-destructive">
+                    You owe {formatDollars(Math.abs(balance()))}
+                  </p>
+                ) : (
+                  <p class="text-sm text-muted-foreground">All debts settled</p>
+                )}
+              </div>
+            </div>
+            <Icon icon={ArrowUpRight} class="h-5 w-5 text-muted-foreground" />
+          </div>
+        </a>
+      </Show>
     </li>
   );
 }
 
 export function ConnectedUsersList() {
-  const connectedUsers = createQuery(api.connections.getConnectedUsers);
+  const connectedUsers = createQuery(api.connections.getConnectedUsers, () => ({
+    allowUnavailable: true,
+  }));
 
   return (
     <Show

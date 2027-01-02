@@ -321,6 +321,117 @@ test("never links accounts automatically by email", async () => {
   });
 });
 
+test("legacy indexing is gated, resumable and preserves the ledger", async () => {
+  const t = makeTest();
+  const { alice, connectionId, dinnerId } = await seed(t);
+  const before = await dataState(t);
+  await t.run(async (ctx) => {
+    await ctx.db.patch("expenses", dinnerId, {
+      pairKey: undefined,
+      indexState: undefined,
+      dateMs: undefined,
+      searchText: "stale",
+    });
+    for (const row of before.shares.filter((s) => s.expenseId === dinnerId)) {
+      await ctx.db.patch("user_expenses", row._id, { otherUserId: undefined });
+    }
+  });
+  const search = () =>
+    alice.query(api.expenses.searchSharedExpenses, {
+      connectionId,
+      search: "dinn",
+      payer: "all",
+      paginationOpts: { cursor: null, numItems: 25 },
+    });
+  expect(
+    await t.mutation(internal.expenseIndex.backfill, { dryRun: true }),
+  ).toEqual({ count: 1, more: false, invalid: [] });
+  expect(
+    (await alice.query(api.expenses.getSharedSummary, { connectionId }))
+      .totalBalance,
+  ).toBe(40);
+  expect(await search()).toMatchObject({ indexing: true, page: [] });
+  expect(
+    await t.mutation(internal.expenseIndex.backfill, { dryRun: false }),
+  ).toEqual({ count: 1, more: false, invalid: [] });
+  expect(
+    await t.mutation(internal.expenseIndex.backfill, { dryRun: false }),
+  ).toEqual({ count: 0, more: false, invalid: [] });
+  await t.mutation(internal.balances.reconcile, {
+    connectionId,
+    dryRun: false,
+  });
+  const after = await dataState(t);
+  expect(after.expenses).toEqual(before.expenses);
+  expect(after.shares).toEqual(before.shares);
+  expect(after.connections).toEqual(
+    before.connections.map((row) => ({
+      ...row,
+      ledgerVersion: (row.ledgerVersion ?? 0) + 1,
+    })),
+  );
+  expect((await search()).page.map((item) => item.expense._id)).toEqual([
+    dinnerId,
+  ]);
+});
+
+test("backfill resumes past a batch boundary and fails closed on invalid shares", async () => {
+  const t = makeTest();
+  const { a, b, alice, connectionId } = await seed(t);
+  const last = await t.run(async (ctx) => {
+    let missingShare: Id<"expenses"> | undefined;
+    for (let i = 0; i < 51; i++) {
+      const expenseId = await ctx.db.insert("expenses", {
+        name: "Legacy",
+        date: "2026-01-01",
+        currency: "USD",
+        totalCost: 10,
+        paidBy: a,
+      });
+      await ctx.db.insert("user_expenses", {
+        expenseId,
+        userId: a,
+        amountPaid: 10,
+        amountOwed: 5,
+      });
+      if (i === 1) missingShare = expenseId;
+      else
+        await ctx.db.insert("user_expenses", {
+          expenseId,
+          userId: b,
+          amountPaid: 0,
+          amountOwed: 5,
+        });
+    }
+    return missingShare!;
+  });
+  const run = () =>
+    t.mutation(internal.expenseIndex.backfill, { dryRun: false });
+  expect(await run()).toEqual({ count: 50, more: true, invalid: [last] });
+  expect(await run()).toEqual({ count: 1, more: false, invalid: [] });
+  expect(await run()).toEqual({ count: 0, more: false, invalid: [] });
+  const summary = () =>
+    alice.query(api.expenses.getSharedSummary, { connectionId });
+  expect((await summary()).totalBalance).toBe(290);
+  await t.run(async (ctx) => {
+    expect((await ctx.db.get("expenses", last))?.pairKey).toBeUndefined();
+    await ctx.db.insert("user_expenses", {
+      expenseId: last,
+      userId: b,
+      amountPaid: 0,
+      amountOwed: 5,
+    });
+  });
+  await expect(summary()).rejects.toThrow(/requires review/);
+  expect(
+    await t.mutation(internal.expenseIndex.backfill, {
+      dryRun: false,
+      retryId: last,
+    }),
+  ).toEqual({ count: 1, more: false, invalid: [] });
+  expect((await summary()).totalBalance).toBe(295);
+});
+
 test("keeps connection expense balances across both WorkOS users", async () => {
   const t = makeTest();
   const { alice, bob, a, b, connectionId } = await seed(t);

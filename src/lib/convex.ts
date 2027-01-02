@@ -119,6 +119,16 @@ export function useConvexAuthStatus() {
 
 const querySnapshots = new WeakMap<ConvexClient, Map<string, unknown>>();
 
+// Non-paginated queries with distinct args can otherwise grow this cache without bound.
+const MAX_SNAPSHOTS_PER_CLIENT = 100;
+
+// Don't extend the lifetime of connection data beyond Convex's own local results.
+const UNCACHED_QUERY_NAMES = new Set([
+  "expenses:getSharedSummary",
+  "connections:getConnectedUsers",
+  "connections:getConnectedUsersForSettings",
+]);
+
 function queryCacheKey(
   query: FunctionReference<"query">,
   args: Record<string, Value>,
@@ -133,6 +143,16 @@ function snapshotCache(client: ConvexClient) {
     querySnapshots.set(client, cache);
   }
   return cache;
+}
+
+function setSnapshot(cache: Map<string, unknown>, key: string, value: unknown) {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= MAX_SNAPSHOTS_PER_CLIENT) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
 }
 
 type Skip = "skip";
@@ -167,7 +187,12 @@ export function createQueryStream<Query extends FunctionReference<"query">>(
   let closed = false;
   let failure: Error | undefined;
 
-  const cache = snapshotCache(client);
+  // A search can generate arbitrarily many distinct pages in one session.
+  // Only Convex's live subscription should retain those results.
+  const cache =
+    "paginationOpts" in args || UNCACHED_QUERY_NAMES.has(getFunctionName(query))
+      ? undefined
+      : snapshotCache(client);
   const cacheKey = queryCacheKey(query, args);
 
   const subscription = client.onUpdate(
@@ -176,7 +201,7 @@ export function createQueryStream<Query extends FunctionReference<"query">>(
     (value) => {
       if (closed) return;
       const next = value as FunctionReturnType<Query>;
-      cache.set(cacheKey, next);
+      if (cache) setSnapshot(cache, cacheKey, next);
       if (pending) {
         const resolve = pending;
         pending = undefined;
@@ -188,6 +213,7 @@ export function createQueryStream<Query extends FunctionReference<"query">>(
     },
     (error) => {
       if (closed) return;
+      cache?.delete(cacheKey);
       failure = error;
       if (pendingError) {
         const reject = pendingError;
@@ -202,9 +228,9 @@ export function createQueryStream<Query extends FunctionReference<"query">>(
   const current =
     liveValue !== undefined
       ? liveValue
-      : (cache.get(cacheKey) as FunctionReturnType<Query> | undefined);
+      : (cache?.get(cacheKey) as FunctionReturnType<Query> | undefined);
   if (current !== undefined) {
-    cache.set(cacheKey, current);
+    if (cache) setSnapshot(cache, cacheKey, current);
     values.push(current as FunctionReturnType<Query>);
   }
 

@@ -28,7 +28,7 @@ type QueryRef = FunctionReference<"query">;
 type MutationRef = FunctionReference<"mutation">;
 type ActionRef = FunctionReference<"action">;
 
-const listQuery = api.connections.getConnectedUsers as QueryRef;
+const listQuery = api.exchangeRates.getSupportedCurrencies as QueryRef;
 const otherQuery = api.user.getCurrentUserAuthenticated as QueryRef;
 const saveMutation = { name: "save" } as unknown as MutationRef;
 const runAction = { name: "run" } as unknown as ActionRef;
@@ -282,6 +282,24 @@ describe("createQueryStream", () => {
     await secondIterator.return?.();
   });
 
+  it("does not replay stale pages after leaving a paginated query", async () => {
+    const client = new FakeConvexClient();
+    client.dropStoreOnUnsubscribe = true;
+    const args = { paginationOpts: { numItems: 25, cursor: null } };
+    const open = () =>
+      createQueryStream(client as unknown as ConvexClient, listQuery, args)[
+        Symbol.asyncIterator
+      ]();
+    const first = open();
+    client.push(listQuery, args, { page: ["old"] });
+    await first.next();
+    await first.return?.();
+    const second = open();
+    client.push(listQuery, args, { page: ["new"] });
+    expect((await second.next()).value).toEqual({ page: ["new"] });
+    await second.return?.();
+  });
+
   it("unsubscribes when the stream is cancelled", async () => {
     const client = new FakeConvexClient();
     const stream = createQueryStream(
@@ -306,6 +324,86 @@ describe("createQueryStream", () => {
     client.error(listQuery, {}, new Error("boom"));
     expect(iterator.next()).rejects.toThrow("boom");
   });
+
+  it("removes a cached snapshot when the query errors", async () => {
+    const client = new FakeConvexClient();
+    client.dropStoreOnUnsubscribe = true;
+    const first = createQueryStream(
+      client as unknown as ConvexClient,
+      listQuery,
+      {},
+    )[Symbol.asyncIterator]();
+    client.push(listQuery, {}, { items: ["stale"] });
+    expect((await first.next()).value).toEqual({ items: ["stale"] });
+    client.error(listQuery, {}, new Error("revoked"));
+    const rejection = await first.next().catch((error: unknown) => error);
+    expect(rejection).toBeInstanceOf(Error);
+    expect((rejection as Error).message).toBe("revoked");
+    await first.return?.();
+
+    const second = createQueryStream(
+      client as unknown as ConvexClient,
+      listQuery,
+      {},
+    )[Symbol.asyncIterator]();
+    let resolved = false;
+    const pending = second.next().then((result) => {
+      resolved = true;
+      return result;
+    });
+    await tick();
+    expect(resolved).toBe(false);
+    client.push(listQuery, {}, { items: ["fresh"] });
+    expect((await pending).value).toEqual({ items: ["fresh"] });
+    await second.return?.();
+  });
+
+  for (const summaryQuery of [
+    api.expenses.getSharedSummary,
+    api.connections.getConnectedUsers,
+    api.connections.getConnectedUsersForSettings,
+  ] as QueryRef[])
+    it(`does not retain an extra snapshot of ${getFunctionName(summaryQuery)} after Convex drops it`, async () => {
+      const client = new FakeConvexClient();
+      client.dropStoreOnUnsubscribe = true;
+      const args = { connectionId: "connection-1" };
+      const first = createQueryStream(
+        client as unknown as ConvexClient,
+        summaryQuery,
+        args,
+      )[Symbol.asyncIterator]();
+      client.push(summaryQuery, args, {
+        user: { _id: "user-1", name: "Revoked user" },
+        totalBalance: 42,
+      });
+      expect((await first.next()).value).toEqual({
+        user: { _id: "user-1", name: "Revoked user" },
+        totalBalance: 42,
+      });
+      await first.return?.();
+
+      const second = createQueryStream(
+        client as unknown as ConvexClient,
+        summaryQuery,
+        args,
+      )[Symbol.asyncIterator]();
+      let resolved = false;
+      const pending = second.next().then((result) => {
+        resolved = true;
+        return result;
+      });
+      await tick();
+      expect(resolved).toBe(false);
+      client.push(summaryQuery, args, {
+        user: { _id: "user-1", name: "Current user" },
+        totalBalance: 7,
+      });
+      expect((await pending).value).toEqual({
+        user: { _id: "user-1", name: "Current user" },
+        totalBalance: 7,
+      });
+      await second.return?.();
+    });
 });
 
 describe("createQuery", () => {
@@ -586,6 +684,45 @@ describe("createQuery isolation", () => {
     expect(await waitForQuery(first)).toEqual({ from: "list" });
     expect(await waitForQuery(second)).toEqual({ from: "other" });
     dispose();
+  });
+
+  it("bounds the non-paginated snapshot cache per client", async () => {
+    const client = new FakeConvexClient();
+    client.dropStoreOnUnsubscribe = true;
+    for (let i = 0; i <= 100; i++) {
+      const args = { id: `query-${i}` };
+      const iterator = createQueryStream(
+        client as unknown as ConvexClient,
+        listQuery,
+        args,
+      )[Symbol.asyncIterator]();
+      client.push(listQuery, args, { id: i });
+      expect((await iterator.next()).value).toEqual({ id: i });
+      await iterator.return?.();
+    }
+
+    const evicted = createQueryStream(
+      client as unknown as ConvexClient,
+      listQuery,
+      { id: "query-0" },
+    )[Symbol.asyncIterator]();
+    let evictedResolved = false;
+    const evictedNext = evicted.next().then((result) => {
+      evictedResolved = true;
+      return result;
+    });
+    await tick();
+    expect(evictedResolved).toBe(false);
+    await evicted.return?.();
+    expect((await evictedNext).done).toBe(true);
+
+    const retained = createQueryStream(
+      client as unknown as ConvexClient,
+      listQuery,
+      { id: "query-100" },
+    )[Symbol.asyncIterator]();
+    expect((await retained.next()).value).toEqual({ id: 100 });
+    await retained.return?.();
   });
 });
 

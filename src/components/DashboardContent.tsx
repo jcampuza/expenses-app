@@ -8,7 +8,17 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Icon } from "@/components/icons";
 
 export function DashboardSummary() {
-  const connectedUsers = createQuery(api.connections.getConnectedUsers);
+  const connectedUsers = createQuery(api.connections.getConnectedUsers, () => ({
+    allowUnavailable: true,
+  }));
+  const netBalance = () => {
+    let total = 0;
+    for (const row of connectedUsers() ?? []) {
+      if (row.totalBalance === null) return "Unavailable";
+      total += row.totalBalance;
+    }
+    return formatDollars(total);
+  };
 
   return (
     <div class="grid grid-cols-2 gap-3">
@@ -27,12 +37,7 @@ export function DashboardSummary() {
           <CardTitle class="text-sm font-medium">Net Balance</CardTitle>
         </CardHeader>
         <CardContent class="px-3 pb-3 text-2xl font-semibold">
-          {formatDollars(
-            (connectedUsers() ?? []).reduce(
-              (sum, u) => sum + u.totalBalance,
-              0,
-            ),
-          )}
+          {netBalance()}
         </CardContent>
       </Card>
     </div>

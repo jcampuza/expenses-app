@@ -6,7 +6,7 @@ import { dependencies } from "../package.json";
 
 const dir = await mkdtemp(join(tmpdir(), "expensemate-mcp-"));
 await cp("mcp/handler.ts", join(dir, "api/mcp.ts"));
-for (const file of ["shared/mcp.ts", "shared/workos.ts"]) {
+for (const file of ["shared/mcp.ts", "shared/workos.ts", "shared/dollars.ts"]) {
   await cp(file, join(dir, file));
 }
 await mkdir(join(dir, "public"));

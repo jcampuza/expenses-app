@@ -1,5 +1,17 @@
 import { expect, test } from "@playwright/test";
 
+test("switching currency during an edit requires a fresh amount", async ({
+  page,
+}) => {
+  await page.goto("/tests/browser/index.html?mxn");
+  await page.getByRole("button", { name: /Coffee/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit Expense" });
+  await dialog.getByLabel("Currency").selectOption("USD");
+  await expect(dialog.getByLabel("Total Cost")).toHaveValue("");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(page.locator("#last-mutation")).toHaveText("null");
+});
+
 test("editing a foreign expense keeps its original amount and currency", async ({
   page,
 }) => {
@@ -272,6 +284,12 @@ for (const edit of [false, true]) {
       name: edit ? "Edit Expense" : "Add Expense",
     });
     await expect(dialog).toBeVisible();
+    await expect(
+      dialog.getByRole("button", {
+        name: edit ? "Save" : "Add expense",
+        exact: true,
+      }),
+    ).not.toBeVisible();
     await page.evaluate(() =>
       window.dispatchEvent(new Event("fixture:resolve-currencies")),
     );

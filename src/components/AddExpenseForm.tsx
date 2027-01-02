@@ -3,7 +3,7 @@ import { Input, Select } from "@/components/ui/input";
 import { NumberInput } from "@/components/NumberInput";
 import { Label } from "@/components/ui/label";
 import { CATEGORIES, suggestCategory } from "@/lib/categories";
-import { cn } from "@/lib/utils";
+import { cn, formatDollars, parseExpenseDate } from "@/lib/utils";
 import { Id } from "@convex/_generated/dataModel";
 import { api } from "@convex/_generated/api";
 import { createQuery } from "@/lib/convex";
@@ -23,6 +23,8 @@ export function AddExpenseForm(props: {
     category: string;
     totalCost: number;
     currency: string;
+    exchangeRate?: number;
+    conversionDate?: string;
     paidBy: Id<"users">;
     splitEqually: boolean;
   };
@@ -55,19 +57,36 @@ export function AddExpenseForm(props: {
     initialValues.currency,
   );
   const [totalCost, setTotalCost] = createSignal(
-    initialValues.totalCost === 0 ? "" : initialValues.totalCost.toString(),
+    initialValues.totalCost === 0 && untrack(() => props.isNewExpense)
+      ? ""
+      : initialValues.totalCost.toString(),
   );
 
   const supportedCurrencies = createQuery(
     api.exchangeRates.getSupportedCurrencies,
   );
   const currencies = createMemo(() => supportedCurrencies() ?? []);
-  const exchangeRate = createMemo(() =>
-    currencies().find((c) => c.currency === selectedCurrency()),
-  );
+  const currenciesPending = () => supportedCurrencies() === undefined;
+  const exchangeRate = createMemo(() => {
+    if (
+      initialValues.exchangeRate &&
+      initialValues.conversionDate &&
+      initialValues.currency === selectedCurrency() &&
+      Number(totalCost()) === initialValues.totalCost
+    )
+      return {
+        rate: initialValues.exchangeRate,
+        date: initialValues.conversionDate,
+      };
+    return currencies().find((c) => c.currency === selectedCurrency());
+  });
 
   const handleSubmit = (event: SubmitEvent) => {
     event.preventDefault();
+    if (currenciesPending()) {
+      alert("Currencies are still loading. Please try again shortly.");
+      return;
+    }
     const form = event.currentTarget as HTMLFormElement;
     const formData = Object.fromEntries(new FormData(form).entries());
     const name = formData["expense-name"];
@@ -90,7 +109,7 @@ export function AddExpenseForm(props: {
       return;
     }
     const cost = parseFloat(String(costRaw));
-    if (isNaN(cost)) {
+    if (!Number.isFinite(cost) || cost < 0) {
       alert("Total cost must be a valid number");
       return;
     }
@@ -146,8 +165,10 @@ export function AddExpenseForm(props: {
           when={selectedCurrency() !== "USD" && exchangeRate() && totalCost()}
         >
           <div class="mt-2 text-sm text-muted-foreground">
-            ≈ $
-            {(parseFloat(totalCost()) / (exchangeRate()?.rate ?? 1)).toFixed(2)}{" "}
+            ≈{" "}
+            {formatDollars(
+              parseFloat(totalCost()) / (exchangeRate()?.rate ?? 1),
+            )}{" "}
             USD
           </div>
         </Show>
@@ -194,7 +215,12 @@ export function AddExpenseForm(props: {
             name="expense-currency"
             required
             value={selectedCurrency()}
-            onChange={(event) => setSelectedCurrency(event.currentTarget.value)}
+            onChange={(event) => {
+              const next = event.currentTarget.value;
+              if (!props.isNewExpense && next !== selectedCurrency())
+                setTotalCost("");
+              setSelectedCurrency(next);
+            }}
           >
             <For each={currencies().map(({ currency }) => currency)}>
               {(currency) => (
@@ -215,7 +241,10 @@ export function AddExpenseForm(props: {
             </div>
             <div class="text-xs text-muted-foreground">
               (last updated:{" "}
-              {new Date(exchangeRate()?.date ?? 0).toLocaleDateString()})
+              {parseExpenseDate(
+                exchangeRate()?.date ?? "1970-01-01",
+              ).toLocaleDateString()}
+              )
             </div>
           </div>
         </Show>
@@ -275,9 +304,8 @@ export function AddExpenseForm(props: {
       <Show when={!props.isNewExpense && selectedCurrency() !== "USD"}>
         <div class="mt-4 rounded-md border border-blue-500/20 bg-blue-500/10 p-3">
           <div class="text-sm text-blue-600">
-            <strong>Note:</strong> When editing this expense, we'll use the
-            latest exchange rate, not necessarily the exchange rate from when
-            the expense was originally added.
+            The original exchange rate is preserved when the amount and currency
+            stay the same. Changing either uses the latest rate.
           </div>
         </div>
       </Show>

@@ -1,4 +1,5 @@
 import { cn, formatDollars } from "@/lib/utils";
+import { displayedDollars } from "../../shared/dollars";
 import { Id } from "@convex/_generated/dataModel";
 import { api } from "@convex/_generated/api";
 import { createQuery } from "@/lib/convex";
@@ -27,24 +28,22 @@ export function ConnectionsPageHeaderSkeleton() {
 export function ConnectionsPageHeader(props: {
   connectionId: Id<"user_connections">;
 }) {
-  const expensesQuery = createQuery(api.expenses.getSharedExpenses, () => ({
+  const summaryQuery = createQuery(api.expenses.getSharedSummary, () => ({
     connectionId: props.connectionId,
   }));
+  const balance = () => displayedDollars(summaryQuery()?.totalBalance ?? 0);
 
   return (
     <div>
-      <h1 class="text-2xl font-semibold">{expensesQuery()?.user.name}</h1>
+      <h1 class="text-2xl font-semibold">{summaryQuery()?.user.name}</h1>
       <p
         class={cn(
           "mb-4",
-          (expensesQuery()?.totalBalance ?? 0) > 0 && "text-success",
-          (expensesQuery()?.totalBalance ?? 0) < 0 && "text-destructive",
+          balance() > 0 && "text-success",
+          balance() < 0 && "text-destructive",
         )}
       >
-        {getBalanceTitle(
-          expensesQuery()?.totalBalance ?? 0,
-          expensesQuery()?.user.name,
-        )}
+        {getBalanceTitle(balance(), summaryQuery()?.user.name)}
       </p>
     </div>
   );

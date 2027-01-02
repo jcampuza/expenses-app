@@ -1,5 +1,16 @@
 import { QueryCtx } from "./_generated/server";
 import { Doc, Id } from "./_generated/dataModel";
+import { accumulate, balanceValue, emptyBalance, shareBalance } from "./ledger";
+import {
+  participantRows,
+  validLedgerEntry,
+  participantKey,
+  LedgerReviewRequired,
+  assertNotQuarantined,
+  pairPending,
+  publicExpense,
+  publicShare,
+} from "./expenseIndex";
 
 type CheckUsersConnectionArgs = {
   connectionId: Id<"user_connections">;
@@ -20,7 +31,9 @@ export async function assertUsersConnection(
     connection.inviterUserId !== userId &&
     connection.inviteeUserId !== userId
   ) {
-    throw new Error("Unauthorized to view activity for this connection");
+    throw new Error(
+      "Unauthorized: you are not a participant in this connection",
+    );
   }
 
   return connection;
@@ -32,7 +45,6 @@ export async function getUsersConnections(
 ) {
   const [invitedByMe, invitedMe] = await Promise.all([
     // The dashboard computes complete balances; truncation would silently hide debts.
-    // TODO: paginate connections alongside a server-maintained balance aggregate.
     // eslint-disable-next-line @convex-dev/no-collect-in-query
     convex.db
       .query("user_connections")
@@ -40,7 +52,6 @@ export async function getUsersConnections(
       .collect(),
 
     // The dashboard computes complete balances; truncation would silently hide debts.
-    // TODO: paginate connections alongside a server-maintained balance aggregate.
     // eslint-disable-next-line @convex-dev/no-collect-in-query
     convex.db
       .query("user_connections")
@@ -61,62 +72,88 @@ export async function getUserExpenseRows(
   convex: QueryCtx,
   userId: Id<"users">,
 ) {
-  // Exact balances require all ledger rows until a maintained aggregate replaces this scan.
+  // Legacy history and connection teardown must include every share.
   // eslint-disable-next-line @convex-dev/no-collect-in-query
   return await convex.db
     .query("user_expenses")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .withIndex("by_participants", (q) => q.eq("userId", userId))
     .collect();
 }
 
 // Compensate for floating-point error before formatting fractional-cent splits.
 // Both views must sum the same amounts even when their display order differs.
 export function sumBalances(amounts: Iterable<number>) {
-  let total = 0;
-  let correction = 0;
-  for (const amount of amounts) {
-    const next = total + amount;
-    correction +=
-      Math.abs(total) >= Math.abs(amount)
-        ? total - next + amount
-        : amount - next + total;
-    total = next;
+  let balance = emptyBalance;
+  for (const amount of amounts) balance = accumulate(balance, amount);
+  return balanceValue(balance);
+}
+
+export async function pairBalance(
+  ctx: QueryCtx,
+  connection: Doc<"user_connections">,
+  userId: Id<"users">,
+  pending?: ReturnType<typeof participantRows>,
+) {
+  const inviter = userId === connection.inviterUserId;
+  if (!inviter && userId !== connection.inviteeUserId)
+    throw new Error("Unauthorized");
+  const otherUserId = inviter
+    ? connection.inviteeUserId
+    : connection.inviterUserId;
+  if (await pairPending(ctx, userId, otherUserId, pending)) {
+    // Keep already-deployed clients accurate during the one-time migration.
+    return (
+      await getUsersSharedExpenses(ctx, {
+        userIdA: userId,
+        userIdB: otherUserId,
+      })
+    ).totalBalance;
   }
-  return total + correction;
+  const balance =
+    connection.inviterBalance ?? (await verifiedBalance(ctx, connection));
+  const value = balanceValue(balance);
+  if (!Number.isFinite(value)) throw new LedgerReviewRequired();
+  return inviter || value === 0 ? value : -value;
 }
 
-export function sharedBalanceFromExpenseRows(
-  userAExpenses: Doc<"user_expenses">[],
-  userBExpenseIds: ReadonlySet<Id<"expenses">>,
+export async function verifiedBalance(
+  ctx: QueryCtx,
+  connection: Doc<"user_connections">,
 ) {
-  return sumBalances(
-    userAExpenses
-      .filter((row) => userBExpenseIds.has(row.expenseId))
-      .map((row) => row.amountPaid - row.amountOwed),
-  );
-}
-
-export async function findConnectionBetweenUsers(
-  convex: QueryCtx,
-  userIdA: Id<"users">,
-  userIdB: Id<"users">,
-) {
-  const [forward, reverse] = await Promise.all([
-    convex.db
-      .query("user_connections")
-      .withIndex("by_inviter_and_invitee", (q) =>
-        q.eq("inviterUserId", userIdA).eq("inviteeUserId", userIdB),
-      )
-      .unique(),
-    convex.db
-      .query("user_connections")
-      .withIndex("by_inviter_and_invitee", (q) =>
-        q.eq("inviterUserId", userIdB).eq("inviteeUserId", userIdA),
-      )
-      .unique(),
+  const { inviterUserId: userId, inviteeUserId: otherUserId } = connection;
+  // Cross-check both indexed share sets against canonical expenses in three
+  // bounded index ranges, without one db.get per expense.
+  const key = participantKey(userId, otherUserId);
+  const [mine, theirs, expenses] = await Promise.all([
+    participantRows(ctx, userId, otherUserId),
+    participantRows(ctx, otherUserId, userId),
+    // eslint-disable-next-line @convex-dev/no-collect-in-query
+    ctx.db
+      .query("expenses")
+      .withIndex("by_pair_instant", (q) => q.eq("pairKey", key))
+      .collect(),
   ]);
-
-  return forward ?? reverse;
+  if (mine.length !== expenses.length || theirs.length !== expenses.length)
+    throw new LedgerReviewRequired();
+  const a = new Map(mine.map((row) => [row.expenseId, row]));
+  const b = new Map(theirs.map((row) => [row.expenseId, row]));
+  for (const expense of expenses) {
+    const left = a.get(expense._id),
+      right = b.get(expense._id);
+    if (
+      !left ||
+      !right ||
+      expense.indexState !== "ready" ||
+      expense.dateMs !== Date.parse(expense.date) ||
+      expense.searchText === undefined ||
+      !validLedgerEntry(expense, [left, right])
+    )
+      throw new LedgerReviewRequired();
+  }
+  return mine.reduce(
+    (total, row) => accumulate(total, shareBalance(row)),
+    emptyBalance,
+  );
 }
 
 export async function getUsersSharedExpenses(
@@ -153,10 +190,13 @@ export async function getUsersSharedExpenses(
   }> = [];
 
   for (const expense of validExpenses) {
+    assertNotQuarantined(expense);
     const userAExpense = userAExpenseMap.get(expense._id);
     const userBExpense = userBExpenseMap.get(expense._id);
 
     if (!userAExpense || !userBExpense) continue;
+    if (!validLedgerEntry(expense, [userAExpense, userBExpense]))
+      throw new LedgerReviewRequired();
 
     // Calculate net balance for each user (what they paid minus what they owe)
     const userABalance = userAExpense.amountPaid - userAExpense.amountOwed;
@@ -175,7 +215,10 @@ export async function getUsersSharedExpenses(
   shared.sort((a, b) => {
     const dateA = new Date(a.expense.date);
     const dateB = new Date(b.expense.date);
-    return dateB.getTime() - dateA.getTime();
+    return (
+      dateB.getTime() - dateA.getTime() ||
+      b.expense._creationTime - a.expense._creationTime
+    );
   });
 
   // Calculate total balance: positive means userA is owed money, negative means userA owes money
@@ -183,9 +226,9 @@ export async function getUsersSharedExpenses(
 
   return {
     items: shared.map((item) => ({
-      expense: item.expense,
-      userAExpense: item.userAExpense,
-      userBExpense: item.userBExpense,
+      expense: publicExpense(item.expense),
+      userAExpense: publicShare(item.userAExpense),
+      userBExpense: publicShare(item.userBExpense),
       balance: item.userABalance, // How much userA is owed/owes for this expense
     })),
     totalBalance,

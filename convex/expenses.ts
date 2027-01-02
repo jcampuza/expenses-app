@@ -1,8 +1,29 @@
-import { query, mutation, QueryCtx } from "./_generated/server";
+import { query, mutation, type QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
 import { Doc, Id } from "./_generated/dataModel";
-import { assertUsersConnection, getUsersSharedExpenses } from "./queries";
+import {
+  assertUsersConnection,
+  getUsersSharedExpenses,
+  pairBalance,
+} from "./queries";
+import { findConnectionBetweenUsers, markLedgerChanged } from "./ledger";
 import { getMeDocument, getExpensesByUserId } from "./helpers";
+import { paginationOptsValidator } from "convex/server";
+import { calculateExpenseAmounts } from "../shared/expenseAmounts";
+import {
+  expenseSearchLimit,
+  maxExpensePageSize,
+} from "../shared/expenseSearch";
+import {
+  indexFields,
+  participantKey,
+  publicExpense,
+  sharesFor,
+  validLedgerEntry,
+  LedgerReviewRequired,
+  pairPending,
+  publicShare,
+} from "./expenseIndex";
 
 // Validator for updating an expense
 const updateExpenseValidator = v.object({
@@ -29,28 +50,138 @@ export const getMyExpenses = query({
   },
 });
 
-// Get shared expenses between the current user and another user
+async function requireParticipants(
+  ctx: QueryCtx,
+  connectionId: Id<"user_connections">,
+) {
+  const { _id: userId } = await getMeDocument(ctx);
+  const connection = await assertUsersConnection(ctx, { connectionId, userId });
+  const otherUserId =
+    connection.inviterUserId === userId
+      ? connection.inviteeUserId
+      : connection.inviterUserId;
+  return { userId, otherUserId, connection };
+}
+
+// The header always uses the entire ledger, independent of search and page.
+export const getSharedSummary = query({
+  args: { connectionId: v.id("user_connections") },
+  handler: async (ctx, { connectionId }) => {
+    const { userId, otherUserId, connection } = await requireParticipants(
+      ctx,
+      connectionId,
+    );
+    const [other, totalBalance] = await Promise.all([
+      ctx.db.get("users", otherUserId),
+      pairBalance(ctx, connection, userId),
+    ]);
+    if (!other) throw new Error("Other user not found");
+    return {
+      user: { _id: other._id, name: other.name },
+      totalBalance,
+      ledgerVersion: connection.ledgerVersion ?? 0,
+    };
+  },
+});
+
+export const searchSharedExpenses = query({
+  args: {
+    connectionId: v.id("user_connections"),
+    search: v.string(),
+    payer: v.union(v.literal("mine"), v.literal("theirs"), v.literal("all")),
+    paginationOpts: paginationOptsValidator,
+  },
+  handler: async (ctx, { connectionId, search, payer, paginationOpts }) => {
+    const { userId, otherUserId, connection } = await requireParticipants(
+      ctx,
+      connectionId,
+    );
+    const { cursor, numItems } = paginationOpts;
+    const ledgerVersion = connection.ledgerVersion ?? 0;
+    if (
+      !Number.isInteger(numItems) ||
+      numItems < 1 ||
+      numItems > maxExpensePageSize
+    )
+      throw new Error("Invalid page size");
+    if (search.length > expenseSearchLimit) throw new Error("Search too long");
+    const pairKey = participantKey(userId, otherUserId);
+    const paidBy =
+      payer === "mine" ? userId : payer === "theirs" ? otherUserId : undefined;
+    // Never show a partial history while the migration is running.
+    const indexing = await pairPending(ctx, userId, otherUserId);
+    // Mirror Convex's tokenizer and stay within its 16-term limit.
+    const terms = (search.match(/[\p{Alphabetic}\p{N}]+/gu) ?? [])
+      .slice(0, 16)
+      .map((term) => Array.from(term).slice(0, 32).join(""));
+    if (indexing || (search.trim() && !terms.length))
+      return {
+        page: [],
+        isDone: true,
+        continueCursor: "",
+        indexing,
+        ledgerVersion,
+      };
+    const expenses = ctx.db.query("expenses");
+    const query = terms.length
+      ? expenses.withSearchIndex("search_expenses", (q) => {
+          const scoped = q
+            .search("searchText", terms.join(" "))
+            .eq("pairKey", pairKey);
+          return paidBy ? scoped.eq("paidBy", paidBy) : scoped;
+        })
+      : paidBy
+        ? expenses
+            .withIndex("by_pair_payer_instant", (q) =>
+              q.eq("pairKey", pairKey).eq("paidBy", paidBy),
+            )
+            .order("desc")
+        : expenses
+            .withIndex("by_pair_instant", (q) => q.eq("pairKey", pairKey))
+            .order("desc");
+    // Don't forward caller-controlled endCursor or read limits.
+    const result = await query.paginate({ cursor, numItems });
+    // A required split can contain an incomplete page. Let the existing
+    // error boundary offer a restart instead of advancing past missing rows.
+    if (result.pageStatus === "SplitRequired")
+      throw new Error("Expense page incomplete; narrow the search and retry");
+    const page = await Promise.all(
+      result.page.map(async (expense) => {
+        const [a, b] = await sharesFor(ctx, expense._id);
+        if (
+          expense.indexState !== "ready" ||
+          !validLedgerEntry(expense, [a, b]) ||
+          a.otherUserId !== b.userId ||
+          b.otherUserId !== a.userId
+        )
+          throw new LedgerReviewRequired();
+        const [userAExpense, userBExpense] =
+          a.userId === userId ? [a, b] : [b, a];
+        if (
+          userAExpense.userId !== userId ||
+          userBExpense.userId !== otherUserId
+        )
+          throw new Error("Expense does not belong to this connection");
+        return {
+          expense: publicExpense(expense),
+          userAExpense: publicShare(userAExpense),
+          userBExpense: publicShare(userBExpense),
+          balance: userAExpense.amountPaid - userAExpense.amountOwed,
+        };
+      }),
+    );
+    return { ...result, page, indexing, ledgerVersion };
+  },
+});
+
+// Retained for previously deployed clients during the migration.
 export const getSharedExpenses = query({
   args: { connectionId: v.id("user_connections") },
   handler: async (ctx, args) => {
-    const me = await getMeDocument(ctx);
-
-    const connection = await assertUsersConnection(ctx, {
-      connectionId: args.connectionId,
-      userId: me._id,
-    });
-
-    if (!connection) {
-      throw new Error("Users are not connected");
-    }
-
-    const otherUserId =
-      connection.inviteeUserId === me._id
-        ? connection.inviterUserId
-        : connection.inviteeUserId;
-
-    // 2. Get the other user's details
-
+    const { userId, otherUserId } = await requireParticipants(
+      ctx,
+      args.connectionId,
+    );
     const otherUser = await ctx.db.get("users", otherUserId);
 
     if (!otherUser) {
@@ -58,7 +189,7 @@ export const getSharedExpenses = query({
     }
 
     const sharedExpenses = await getUsersSharedExpenses(ctx, {
-      userIdA: me._id,
+      userIdA: userId,
       userIdB: otherUserId,
     });
 
@@ -70,52 +201,59 @@ export const getSharedExpenses = query({
   },
 });
 
-// Helper function to validate connection and get participants
-const validateConnectionAndGetParticipants = async (
+// Amounts in input currency are converted once. A metadata-only edit must
+// preserve the historical rate, including when the form resends the amount.
+async function costFields(
   ctx: QueryCtx,
-  connectionId: Id<"user_connections">,
-  currentUserId: Id<"users">,
-) => {
-  const connection = await ctx.db.get("user_connections", connectionId);
-
-  if (!connection) {
-    throw new Error("Connection not found");
+  input: { currency?: string; totalCost?: number },
+  previous?: Doc<"expenses">,
+) {
+  const priorCurrency = previous?.originalCurrency ?? previous?.currency;
+  const currency = input.currency ?? priorCurrency;
+  const amount = input.totalCost;
+  if (
+    previous &&
+    currency === priorCurrency &&
+    (amount === undefined ||
+      amount === (previous.originalTotalCost ?? previous.totalCost))
+  ) {
+    return { totalCost: previous.totalCost };
   }
-
-  const isParticipant =
-    connection.inviterUserId === currentUserId ||
-    connection.inviteeUserId === currentUserId;
-
-  if (!isParticipant) {
-    throw new Error("You are not a participant in this connection");
-  }
-
-  const otherUserId =
-    connection.inviterUserId === currentUserId
-      ? connection.inviteeUserId
-      : connection.inviterUserId;
-
-  return { connection, otherUserId };
-};
-
-// Helper function to calculate expense amounts
-const calculateExpenseAmounts = (
-  totalCost: number,
-  splitEqually: boolean,
-  isPayerRecord: boolean,
-) => {
-  if (isPayerRecord) {
+  if (
+    amount === undefined ||
+    !Number.isFinite(amount) ||
+    amount < 0 ||
+    !currency
+  )
+    throw new Error("A valid non-negative amount and currency are required");
+  if (currency === "USD")
     return {
-      amountPaid: totalCost,
-      amountOwed: splitEqually ? totalCost / 2 : 0,
+      totalCost: amount,
+      originalCurrency: undefined,
+      originalTotalCost: undefined,
+      exchangeRate: undefined,
+      conversionDate: undefined,
     };
-  } else {
-    return {
-      amountPaid: 0,
-      amountOwed: splitEqually ? totalCost / 2 : totalCost,
-    };
-  }
-};
+  const rate = await ctx.db
+    .query("exchange_rates")
+    .withIndex("by_currency_and_date", (q) => q.eq("currency", currency))
+    .order("desc")
+    .first();
+  if (
+    !rate ||
+    !Number.isFinite(rate.rate) ||
+    rate.rate <= 0 ||
+    !Number.isFinite(amount / rate.rate)
+  )
+    throw new Error(`Exchange rate not available for ${currency}`);
+  return {
+    totalCost: amount / rate.rate,
+    originalCurrency: currency,
+    originalTotalCost: amount,
+    exchangeRate: rate.rate,
+    conversionDate: rate.date,
+  };
+}
 
 // Add a new expense
 export const addExpense = mutation({
@@ -132,6 +270,7 @@ export const addExpense = mutation({
   returns: v.object({
     _id: v.id("expenses"),
     _creationTime: v.number(),
+    splitEqually: v.boolean(),
     name: v.string(),
     date: v.string(),
     totalCost: v.number(),
@@ -145,73 +284,44 @@ export const addExpense = mutation({
     updatedAt: v.optional(v.string()),
   }),
   handler: async (ctx, args) => {
-    const me = await getMeDocument(ctx);
-
-    // Validate connection and get participants
-    const { otherUserId } = await validateConnectionAndGetParticipants(
+    const { userId, otherUserId, connection } = await requireParticipants(
       ctx,
       args.connectionId,
-      me._id,
     );
-
-    if (args.paidBy !== me._id && args.paidBy !== otherUserId) {
+    if (args.paidBy !== userId && args.paidBy !== otherUserId) {
       throw new Error("Payer must be a participant in this connection");
     }
 
     // Determine payer and non-payer
     const payerId = args.paidBy;
-    const nonPayerId = payerId === me._id ? otherUserId : me._id;
+    const nonPayerId = payerId === userId ? otherUserId : userId;
 
-    let finalTotalCost = args.totalCost;
-    let expenseData: Omit<Doc<"expenses">, "_id" | "_creationTime"> = {
+    const expenseData = {
       name: args.name,
       date: args.date,
       category: args.category,
-      totalCost: finalTotalCost,
+      ...(await costFields(ctx, args)),
+      splitEqually: args.splitEqually,
       currency: "USD",
       paidBy: payerId,
     };
 
-    // Handle foreign currency conversion
-    if (args.currency !== "USD") {
-      // Get the latest exchange rate
-      const exchangeRate = await ctx.db
-        .query("exchange_rates")
-        .withIndex("by_currency_and_date", (q) =>
-          q.eq("currency", args.currency),
-        )
-        .order("desc")
-        .first();
-
-      if (!exchangeRate) {
-        throw new Error(`Exchange rate not available for ${args.currency}`);
-      }
-
-      // Convert to USD (rate is how many foreign units per USD, so divide)
-      finalTotalCost = args.totalCost / exchangeRate.rate;
-
-      // Add original currency information
-      expenseData = {
-        ...expenseData,
-        totalCost: finalTotalCost,
-        originalCurrency: args.currency,
-        originalTotalCost: args.totalCost,
-        exchangeRate: exchangeRate.rate,
-        conversionDate: exchangeRate.date,
-      };
-    }
+    await markLedgerChanged(ctx, connection, { next: expenseData });
 
     // Create the expense record
-    const expenseId = await ctx.db.insert("expenses", expenseData);
+    const expenseId = await ctx.db.insert("expenses", {
+      ...expenseData,
+      ...indexFields(expenseData, payerId, nonPayerId),
+    });
 
     // Create user_expenses records for both participants (using USD amounts)
     const payerAmounts = calculateExpenseAmounts(
-      finalTotalCost,
+      expenseData.totalCost,
       args.splitEqually,
       true,
     );
     const nonPayerAmounts = calculateExpenseAmounts(
-      finalTotalCost,
+      expenseData.totalCost,
       args.splitEqually,
       false,
     );
@@ -219,22 +329,27 @@ export const addExpense = mutation({
     await Promise.all([
       ctx.db.insert("user_expenses", {
         userId: payerId,
+        otherUserId: nonPayerId,
         expenseId: expenseId,
         ...payerAmounts,
       }),
       ctx.db.insert("user_expenses", {
         userId: nonPayerId,
+        otherUserId: payerId,
         expenseId: expenseId,
         ...nonPayerAmounts,
       }),
     ]);
 
     const newExpense = await ctx.db.get("expenses", expenseId);
-    if (!newExpense) {
+    if (!newExpense || newExpense.splitEqually === undefined) {
       throw new Error("Failed to create expense");
     }
 
-    return newExpense;
+    return {
+      ...publicExpense(newExpense),
+      splitEqually: newExpense.splitEqually,
+    };
   },
 });
 
@@ -242,34 +357,15 @@ export const addExpense = mutation({
 export const updateExpense = mutation({
   args: updateExpenseValidator,
   handler: async (ctx, args) => {
-    const me = await getMeDocument(ctx);
-
     const { id, connectionId } = args;
-
-    const connection = await ctx.db.get("user_connections", connectionId);
-
-    if (!connection) {
-      throw new Error("Connection not found");
-    }
-
-    const isInviter = connection.inviterUserId === me._id;
-    const isInvitee = connection.inviteeUserId === me._id;
-
-    if (!isInviter && !isInvitee) {
-      throw new Error("You are not a participant in this connection");
-    }
+    const { connection } = await requireParticipants(ctx, connectionId);
 
     const existingExpense = await ctx.db.get("expenses", id);
     if (!existingExpense) {
       throw new Error("Expense not found");
     }
 
-    // Each expense has exactly two participant rows; validate the complete set below.
-    // eslint-disable-next-line @convex-dev/no-collect-in-query
-    const existingUserExpenses = await ctx.db
-      .query("user_expenses")
-      .withIndex("by_expense", (q) => q.eq("expenseId", id))
-      .collect();
+    const existingUserExpenses = await sharesFor(ctx, id);
 
     const participantIds = [connection.inviterUserId, connection.inviteeUserId];
     const expenseUserIds = new Set(
@@ -277,7 +373,6 @@ export const updateExpense = mutation({
     );
 
     if (
-      existingUserExpenses.length !== 2 ||
       !participantIds.every((participantId) =>
         expenseUserIds.has(participantId),
       )
@@ -289,57 +384,30 @@ export const updateExpense = mutation({
       throw new Error("Payer must be a participant in this connection");
     }
 
-    // Handle currency conversion for updates
-    let finalTotalCost = args.totalCost ?? existingExpense.totalCost;
-    let updateData: Omit<Doc<"expenses">, "_id" | "_creationTime"> = {
+    const updateData = {
       category: args.category ?? existingExpense.category,
-      totalCost: finalTotalCost,
-      paidBy: args.paidBy ?? existingExpense.paidBy,
+      ...(await costFields(ctx, args, existingExpense)),
+      splitEqually: args.splitEqually,
+      paidBy: args.paidBy,
       currency: "USD",
       name: args.name ?? existingExpense.name,
       date: args.date ?? existingExpense.date,
       updatedAt: new Date().toISOString(),
     };
 
-    // Handle foreign currency conversion if currency is provided
-    if (args.currency && args.currency !== "USD") {
-      const currency = args.currency; // TypeScript now knows this is not undefined
-      // Get the latest exchange rate
-      const exchangeRate = await ctx.db
-        .query("exchange_rates")
-        .withIndex("by_currency_and_date", (q) => q.eq("currency", currency))
-        .order("desc")
-        .first();
+    await markLedgerChanged(ctx, connection, {
+      previous: existingUserExpenses,
+      next: updateData,
+    });
 
-      if (!exchangeRate) {
-        throw new Error(`Exchange rate not available for ${currency}`);
-      }
-
-      // Convert to USD (rate is how many foreign units per USD, so divide)
-      finalTotalCost =
-        (args.totalCost ?? existingExpense.totalCost) / exchangeRate.rate;
-
-      // Add original currency information
-      updateData = {
-        ...updateData,
-        totalCost: finalTotalCost,
-        originalCurrency: args.currency,
-        originalTotalCost: args.totalCost ?? existingExpense.totalCost,
-        exchangeRate: exchangeRate.rate,
-        conversionDate: exchangeRate.date,
-      };
-    } else if (args.currency === "USD") {
-      // If updating to USD, clear the original currency fields
-      updateData = {
-        ...updateData,
-        originalCurrency: undefined,
-        originalTotalCost: undefined,
-        exchangeRate: undefined,
-        conversionDate: undefined,
-      };
-    }
-
-    await ctx.db.patch("expenses", id, updateData);
+    await ctx.db.patch("expenses", id, {
+      ...updateData,
+      ...indexFields(
+        updateData,
+        connection.inviterUserId,
+        connection.inviteeUserId,
+      ),
+    });
 
     // Get updated expense data
     const updatedExpense = await ctx.db.get("expenses", id);
@@ -348,24 +416,26 @@ export const updateExpense = mutation({
     }
 
     const payerId = args.paidBy;
-    const totalCost = finalTotalCost; // Use the converted USD amount
+    const totalCost = updateData.totalCost;
     const splitEqually = args.splitEqually;
 
     await Promise.all(
       existingUserExpenses.map((userExpense) =>
-        ctx.db.patch(
-          "user_expenses",
-          userExpense._id,
-          calculateExpenseAmounts(
+        ctx.db.patch("user_expenses", userExpense._id, {
+          otherUserId:
+            userExpense.userId === connection.inviterUserId
+              ? connection.inviteeUserId
+              : connection.inviterUserId,
+          ...calculateExpenseAmounts(
             totalCost,
             splitEqually,
             userExpense.userId === payerId,
           ),
-        ),
+        }),
       ),
     );
 
-    return { expense: updatedExpense };
+    return { expense: publicExpense(updatedExpense) };
   },
 });
 
@@ -381,18 +451,18 @@ export const deleteExpense = mutation({
       throw new Error("Expense not found");
     }
 
-    // Delete every participant row atomically, including any historical malformed rows.
-    // eslint-disable-next-line @convex-dev/no-collect-in-query
-    const userExpenses = await ctx.db
-      .query("user_expenses")
-      .withIndex("by_expense", (q) => q.eq("expenseId", args.id))
-      .collect();
+    const userExpenses = await sharesFor(ctx, args.id);
 
     const userExpensesUserIds = userExpenses.map((ue) => ue.userId);
 
     if (!userExpensesUserIds.includes(me._id)) {
       throw new Error("You are not a participant in this expense.");
     }
+    const other = userExpensesUserIds.find((id) => id !== me._id);
+    if (!other) throw new Error("Expected two distinct participants");
+    const connection = await findConnectionBetweenUsers(ctx, me._id, other);
+    if (!connection) throw new Error("Connection not found");
+    await markLedgerChanged(ctx, connection, { previous: userExpenses });
 
     await Promise.all([
       ...userExpenses.map((ue) => ctx.db.delete("user_expenses", ue._id)),

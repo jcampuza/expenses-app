@@ -9,13 +9,28 @@ export default defineSchema({
     totalCost: v.number(),
     currency: v.string(),
     paidBy: v.id("users"),
+    splitEqually: v.optional(v.boolean()),
 
     originalCurrency: v.optional(v.string()),
     originalTotalCost: v.optional(v.number()),
     exchangeRate: v.optional(v.number()),
     conversionDate: v.optional(v.string()),
     updatedAt: v.optional(v.string()),
-  }),
+    // Optional during backfill. Derived from the shares, name and category.
+    pairKey: v.optional(v.string()),
+    searchText: v.optional(v.string()),
+    dateMs: v.optional(v.number()),
+    indexState: v.optional(
+      v.union(v.literal("ready"), v.literal("quarantined")),
+    ),
+  })
+    .index("by_index_state", ["indexState"])
+    .index("by_pair_instant", ["pairKey", "dateMs"])
+    .index("by_pair_payer_instant", ["pairKey", "paidBy", "dateMs"])
+    .searchIndex("search_expenses", {
+      searchField: "searchText",
+      filterFields: ["pairKey", "paidBy"],
+    }),
 
   exchange_rates: defineTable({
     currency: v.string(),
@@ -25,17 +40,26 @@ export default defineSchema({
 
   user_expenses: defineTable({
     userId: v.id("users"),
+    otherUserId: v.optional(v.id("users")),
     expenseId: v.id("expenses"),
     amountPaid: v.number(),
     amountOwed: v.number(),
   })
-    .index("by_user", ["userId"])
+    .index("by_participants", ["userId", "otherUserId"])
     .index("by_expense", ["expenseId"]),
 
   user_connections: defineTable({
     inviterUserId: v.id("users"),
     inviteeUserId: v.id("users"),
     acceptedAt: v.string(), // ISO string
+    ledgerVersion: v.optional(v.number()),
+    inviterBalance: v.optional(
+      v.object({
+        total: v.number(),
+        correction: v.number(),
+        count: v.number(),
+      }),
+    ),
   })
     .index("by_inviter_and_invitee", ["inviterUserId", "inviteeUserId"])
     .index("by_invitee", ["inviteeUserId"]),

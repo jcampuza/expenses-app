@@ -8,13 +8,16 @@
  * @module
  */
 
+import type * as balances from "../balances.js";
 import type * as connections from "../connections.js";
 import type * as crons from "../crons.js";
 import type * as exchangeRates from "../exchangeRates.js";
+import type * as expenseIndex from "../expenseIndex.js";
 import type * as expenses from "../expenses.js";
 import type * as helpers from "../helpers.js";
 import type * as http from "../http.js";
 import type * as invitations from "../invitations.js";
+import type * as ledger from "../ledger.js";
 import type * as mcp from "../mcp.js";
 import type * as queries from "../queries.js";
 import type * as user from "../user.js";
@@ -26,13 +29,16 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  balances: typeof balances;
   connections: typeof connections;
   crons: typeof crons;
   exchangeRates: typeof exchangeRates;
+  expenseIndex: typeof expenseIndex;
   expenses: typeof expenses;
   helpers: typeof helpers;
   http: typeof http;
   invitations: typeof invitations;
+  ledger: typeof ledger;
   mcp: typeof mcp;
   queries: typeof queries;
   user: typeof user;

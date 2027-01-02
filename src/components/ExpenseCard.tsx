@@ -12,7 +12,8 @@ import {
   Plane,
   Package,
 } from "lucide";
-import { cn } from "@/lib/utils";
+import { cn, formatDollars } from "@/lib/utils";
+import { displayedDollars } from "../../shared/dollars";
 import { Icon } from "@/components/icons";
 
 export interface ExpenseCardProps {
@@ -46,13 +47,20 @@ function getCategoryIcon(category: string) {
   return icons[category] ?? CreditCard;
 }
 
-function getFormattedAmount(amount: number) {
-  return amount.toFixed(2);
+function formatOriginalAmount(amount: number) {
+  return amount.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
 }
 
 export function ExpenseCardCompact(props: ExpenseCardProps) {
-  const formattedAmount = () => getFormattedAmount(props.amount);
-  const oweText = () => (props.whoOwes === "you" ? "You owe" : "They owe");
+  const oweText = () =>
+    displayedDollars(props.amount) === 0
+      ? "No payment due"
+      : props.whoOwes === "you"
+        ? "You owe"
+        : "They owe";
   const paidText = () => (props.whoPaid === "you" ? "You paid" : "They paid");
 
   return (
@@ -125,21 +133,22 @@ export function ExpenseCardCompact(props: ExpenseCardProps) {
                 props.whoOwes === "you" ? "text-destructive" : "text-success",
               )}
             >
-              ${formattedAmount()}
+              {displayedDollars(props.amount) !== props.amount ? "≈ " : ""}
+              {formatDollars(props.amount)}
             </div>
             <div class="text-xs text-muted-foreground">
               {props.originalCurrency && props.originalCurrency !== "USD" ? (
                 <div class="flex flex-col">
                   <span>
-                    {getFormattedAmount(
+                    {formatOriginalAmount(
                       props.originalTotalCost ?? props.totalCost,
                     )}{" "}
                     {props.originalCurrency}
                   </span>
-                  <span>${getFormattedAmount(props.totalCost)} USD</span>
+                  <span>{formatDollars(props.totalCost)} USD</span>
                 </div>
               ) : (
-                <span>Total: ${getFormattedAmount(props.totalCost)}</span>
+                <span>Total: {formatDollars(props.totalCost)}</span>
               )}
             </div>
           </div>
