@@ -146,6 +146,34 @@ for (const user of ["me", "other"] as const) {
   }
 }
 
+test("duplicate warning preserves the draft and retries the same request only after confirmation", async ({
+  page,
+}) => {
+  await page.goto("/tests/browser/index.html?duplicate");
+  await page.getByRole("button", { name: "Add Expense", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add Expense" });
+  await dialog.getByLabel("Total Cost").fill("10");
+  await dialog.getByLabel("Name", { exact: true }).fill("Coffee");
+  const submit = dialog.getByRole("button", {
+    name: "Add expense",
+    exact: true,
+  });
+  page.once("dialog", (d) => d.dismiss());
+  await submit.click();
+  await expect(dialog).toBeVisible();
+  const first = JSON.parse(
+    await page.locator("#last-mutation").innerText(),
+  ).args;
+  expect(first.requestId).toBeTruthy();
+  expect(first.allowDuplicate).toBeUndefined();
+  page.once("dialog", (d) => d.accept());
+  await submit.click();
+  await expect(dialog).not.toBeVisible();
+  expect(
+    JSON.parse(await page.locator("#last-mutation").innerText()).args,
+  ).toEqual({ ...first, allowDuplicate: true });
+});
+
 test("editing can change the payer to the other person for the full amount", async ({
   page,
 }) => {
@@ -159,7 +187,7 @@ test("editing can change the payer to the other person for the full amount", asy
     JSON.parse(await page.locator("#last-mutation").innerText()),
   ).toMatchObject({
     name: "expenses:updateExpense",
-    args: { paidBy: "other", splitEqually: false },
+    args: { paidBy: "other", splitEqually: false, expectedRevision: 3 },
   });
 });
 

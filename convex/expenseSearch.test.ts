@@ -84,6 +84,82 @@ async function seed(t: T, specs = sample) {
 }
 
 const sum = (c: Reader, id: Cid) => c.query(sumQ, { connectionId: id });
+test("concurrent retries create one ledger entry and cannot resurrect deleted expenses", async () => {
+  const t = makeTest();
+  const { alice, bob, a, id } = await makePair(t);
+  const args = { ...base, connectionId: id, paidBy: a, requestId: "submit-1" };
+  const submit = () => alice.client.mutation(addQ, args);
+  const [one, two] = await Promise.all([submit(), submit()]);
+  expect(one).toEqual(two);
+  expect(await sum(alice.client, id)).toMatchObject({
+    ledgerVersion: 1,
+    totalBalance: 50,
+  });
+  await expect(
+    alice.client.mutation(addQ, { ...args, totalCost: 200 }),
+  ).rejects.toThrow(/already used/);
+  const another = { ...args, name: " dinner ", date: "2026-01-01T21:00:00Z" };
+  await expect(bob.client.mutation(addQ, another)).rejects.toThrow(
+    /already exists/,
+  );
+  const allowed = await bob.client.mutation(addQ, {
+    ...another,
+    allowDuplicate: true,
+  });
+  expect(allowed._id).not.toBe(one._id);
+  await bob.client.mutation(deleteQ, { id: one._id, expectedRevision: 0 });
+  await expect(submit()).rejects.toThrow(/deleted/);
+  expect(await sum(bob.client, id)).toMatchObject({
+    ledgerVersion: 3,
+    totalBalance: -50,
+  });
+  expect(
+    await t.mutation(internal.balances.reconcile, {
+      connectionId: id,
+      dryRun: true,
+    }),
+  ).toEqual({ status: "verified", count: 1 });
+});
+
+test("a competing edit invalidates old edits and deletes without changing the saved balance", async () => {
+  const t = makeTest();
+  const { alice, bob, a, id } = await makePair(t);
+  const expense = await add(alice.client, id, a);
+  const args = {
+    connectionId: id,
+    id: expense._id,
+    paidBy: a,
+    splitEqually: true,
+    expectedRevision: 0,
+  };
+  const results = await Promise.allSettled([
+    alice.client.mutation(updateQ, { ...args, name: "A" }),
+    bob.client.mutation(updateQ, { ...args, name: "B" }),
+  ]);
+  expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+  await expect(
+    bob.client.mutation(deleteQ, { id: expense._id, expectedRevision: 0 }),
+  ).rejects.toThrow(/reopen/);
+  await expect(
+    alice.client.mutation(updateQ, {
+      ...args,
+      expectedRevision: undefined,
+      totalCost: 777,
+    }),
+  ).rejects.toThrow(/reopen/);
+  expect(await sum(alice.client, id)).toMatchObject({
+    ledgerVersion: 2,
+    totalBalance: 50,
+  });
+  const latest = await alice.client.mutation(updateQ, {
+    ...args,
+    expectedRevision: 1,
+    totalCost: 80,
+  });
+  expect(latest.expense.revision).toBe(2);
+  await bob.client.mutation(deleteQ, { id: expense._id, expectedRevision: 2 });
+  expect((await sum(alice.client, id)).totalBalance).toBe(0);
+});
 test("summary and dashboard stay within ten document reads after 100 writes", async () => {
   const t = convexTest({
     schema,
@@ -168,7 +244,7 @@ test("saved balances follow payer and split edits, deletion, audit and repair", 
   expect((await audit()).status).toBe("mismatch");
   expect((await audit(false)).status).toBe("rebuilt");
   expect((await sum(alice.client, id)).totalBalance).toBe(-13);
-  await bob.client.mutation(deleteQ, { id: first._id });
+  await bob.client.mutation(deleteQ, { id: first._id, expectedRevision: 1 });
   expect(await audit()).toEqual({ status: "verified", count: 0 });
   expect((await sum(alice.client, id)).totalBalance).toBe(0);
 });
@@ -547,7 +623,7 @@ test("ledger version invalidates navigation on another participant's writes", as
   });
   expect(await version()).toBe(2);
   expect((await page(alice.client, id, "שָׁלוֹם")).page).toHaveLength(1);
-  await bob.client.mutation(deleteQ, { id: row._id });
+  await bob.client.mutation(deleteQ, { id: row._id, expectedRevision: 1 });
   expect(await version()).toBe(3);
 });
 

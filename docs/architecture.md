@@ -95,11 +95,14 @@ Notes:
 ### Expenses and Balances
 
 - `expenses.addExpense`:
+  - The web form reuses a random `requestId` and timestamp when retrying unchanged input. `expense_requests` indexes receipts by user and request ID. The same transaction checks a digest of the submitted fields and stores the resulting expense ID. A replay returns the original unchanged expense, or fails if it was edited or deleted. Receipts retain IDs and the digest after deletion to prevent resurrection. Older clients without a request ID use the original create path.
+  - For a fresh request, check the pair and payer index for the same UTC day, case-insensitive trimmed name, original amount and currency. A possible duplicate requires explicit confirmation. This is a warning, since separate purchases can have identical details.
   - Validates the connection includes the current user.
   - If `currency !== "USD"`, finds latest `exchange_rates` for that currency.
   - Converts to USD via `usd = originalTotal / rate` (rate is foreign units per USD).
   - Inserts an `expenses` row and two `user_expenses` rows (payer and non-payer), calculating `amountPaid`/`amountOwed` depending on `splitEqually`.
 - `expenses.updateExpense`:
+  - Edits and deletes compare the `expectedRevision` captured when opening the dialog with the expense revision. Missing values mean zero. Each edit increments it atomically; stale drafts must reopen before saving or deleting. Older tabs must reload to modify an expense that already has a nonzero revision.
   - Changing currency requires a new amount. An unchanged original amount and currency preserve the original conversion. Amount-only updates use the previous input currency. Writes preserve the explicit split choice even at zero.
   - Patches the `expenses` row and updates `user_expenses` amounts.
 - `expenses.getSharedExpenses`: Older tabs and frontend rollback can request the full history. The endpoint uses the same pair indexes and validation as reconciliation. New clients use the summary and cursor queries.

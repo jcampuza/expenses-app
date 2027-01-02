@@ -16,6 +16,7 @@ export default defineSchema({
     exchangeRate: v.optional(v.number()),
     conversionDate: v.optional(v.string()),
     updatedAt: v.optional(v.string()),
+    revision: v.optional(v.number()),
     // Pending imports and quarantined records can lack derived fields.
     pairKey: v.optional(v.string()),
     searchText: v.optional(v.string()),
@@ -31,6 +32,14 @@ export default defineSchema({
       searchField: "searchText",
       filterFields: ["pairKey", "paidBy"],
     }),
+
+  // Survives expense deletion so a delayed retry cannot resurrect a purchase.
+  expense_requests: defineTable({
+    userId: v.id("users"),
+    requestId: v.string(),
+    fingerprint: v.bytes(),
+    expenseId: v.id("expenses"),
+  }).index("by_user_request", ["userId", "requestId"]),
 
   exchange_rates: defineTable({
     currency: v.string(),

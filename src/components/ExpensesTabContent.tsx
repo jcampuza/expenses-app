@@ -27,6 +27,7 @@ import { api } from "@convex/_generated/api";
 import { createMutation, createQuery, useConvex } from "@/lib/convex";
 import { useCurrentUser } from "@/lib/current-user";
 import { createPendingFn } from "@/lib/pending";
+import { duplicateExpenseMessage } from "../../shared/expenseWrites";
 import { useToast } from "@/hooks/use-toast";
 import { LoadingFormComponent } from "@/components/LoadingComponent";
 import {
@@ -517,34 +518,58 @@ export function AddExpenseDialogButton(props: {
   const [open, setOpen] = createSignal(false);
   const { toast } = useToast();
   const addExpense = createPendingFn(createMutation(api.expenses.addExpense));
+  let attempt: { input: string; date: string; requestId: string } | undefined;
+  let submitting = false;
 
   const handleSubmit = async (
     _event: SubmitEvent,
     values: ExpenseFormValue,
   ) => {
-    const result = await addExpense.mutate({
+    if (submitting) return;
+    const input = JSON.stringify([props.connectionId, values]);
+    if (attempt?.input !== input)
+      attempt = {
+        input,
+        date: new Date().toISOString(),
+        requestId: crypto.randomUUID(),
+      };
+    const args = {
+      ...values,
       connectionId: props.connectionId,
-      paidBy: values.paidBy,
-      splitEqually: values.splitEqually,
-      name: values.name,
-      date: new Date().toISOString(),
-      totalCost: values.totalCost,
-      category: values.category,
-      currency: values.currency,
-    });
-    if (result.ok) {
-      setOpen(false);
-      return;
+      date: attempt.date,
+      requestId: attempt.requestId,
+    };
+    submitting = true;
+    try {
+      let result = await addExpense.mutate(args);
+      if (!result.ok && result.error === duplicateExpenseMessage) {
+        if (!window.confirm(duplicateExpenseMessage)) return;
+        result = await addExpense.mutate({ ...args, allowDuplicate: true });
+      }
+      if (result.ok) {
+        attempt = undefined;
+        setOpen(false);
+        return;
+      }
+      toast({
+        title: "Couldn't add expense",
+        description: result.error,
+        variant: "destructive",
+      });
+    } finally {
+      submitting = false;
     }
-    toast({
-      title: "Couldn't add expense",
-      description: addExpense.error() ?? "An unknown error occurred",
-      variant: "destructive",
-    });
   };
 
   return (
-    <Dialog open={open()} onOpenChange={setOpen}>
+    <Dialog
+      open={open()}
+      onOpenChange={(next) => {
+        if (submitting) return;
+        if (!next) attempt = undefined;
+        setOpen(next);
+      }}
+    >
       <DialogTrigger>
         <ExpenseDialogButton variant={props.variant ?? "mobile"} />
       </DialogTrigger>
@@ -567,6 +592,7 @@ export function AddExpenseDialogButton(props: {
               <Button
                 type="button"
                 variant="outline"
+                disabled={addExpense.isPending()}
                 class="h-11 w-full sm:h-9 sm:w-auto"
               >
                 Cancel
@@ -737,6 +763,7 @@ function EditExpenseDialog(
   },
 ) {
   // Capture the draft once when opening; live snapshots must not overwrite edits.
+  const expectedRevision = untrack(() => props.revision ?? 0);
   const initialValues = untrack(() => ({
     name: props.name,
     category: props.category ?? CATEGORY.None,
@@ -764,7 +791,10 @@ function EditExpenseDialog(
     if (!confirmed) return;
     const onDeleted = props.onDeleted;
     void (async () => {
-      const result = await deleteExpense.mutate({ id: props.id });
+      const result = await deleteExpense.mutate({
+        id: props.id,
+        expectedRevision,
+      });
       if (result.ok) {
         props.onOpenChange(false);
         onDeleted?.();
@@ -784,6 +814,7 @@ function EditExpenseDialog(
   const handleSubmit = (_event: SubmitEvent, value: ExpenseFormValue) => {
     void (async () => {
       const result = await updateExpense.mutate({
+        expectedRevision,
         connectionId: props.connectionId,
         paidBy: value.paidBy,
         splitEqually: value.splitEqually,
