@@ -61,18 +61,6 @@ export async function getUsersConnections(
   return [...invitedByMe, ...invitedMe];
 }
 
-export async function getUserExpenseRows(
-  convex: QueryCtx,
-  userId: Id<"users">,
-) {
-  // Legacy history and connection teardown must include every share.
-  // eslint-disable-next-line @convex-dev/no-collect-in-query
-  return await convex.db
-    .query("user_expenses")
-    .withIndex("by_participants", (q) => q.eq("userId", userId))
-    .collect();
-}
-
 export async function pairBalance(
   ctx: QueryCtx,
   connection: Doc<"user_connections">,
@@ -88,21 +76,30 @@ export async function pairBalance(
   if (await pairPending(ctx, userId, otherUserId, pending))
     throw new LedgerReviewRequired();
   const balance =
-    connection.inviterBalance ?? (await verifiedBalance(ctx, connection));
+    connection.inviterBalance ??
+    (
+      await readIndexedLedger(
+        ctx,
+        connection.inviterUserId,
+        connection.inviteeUserId,
+      )
+    ).balance;
   const value = balanceValue(balance);
   if (!Number.isFinite(value)) throw new LedgerReviewRequired();
   return inviter || value === 0 ? value : -value;
 }
 
-export async function verifiedBalance(
+export async function readVerifiedLedger(
   ctx: QueryCtx,
-  connection: Doc<"user_connections">,
+  userId: Id<"users">,
+  otherUserId: Id<"users">,
 ) {
-  const { inviterUserId: userId, inviteeUserId: otherUserId } = connection;
-  return (await readVerifiedLedger(ctx, userId, otherUserId)).balance;
+  if (await pairPending(ctx, userId, otherUserId))
+    throw new LedgerReviewRequired();
+  return readIndexedLedger(ctx, userId, otherUserId);
 }
 
-async function readVerifiedLedger(
+async function readIndexedLedger(
   ctx: QueryCtx,
   userId: Id<"users">,
   otherUserId: Id<"users">,
@@ -164,8 +161,6 @@ export async function getUsersSharedExpenses(
   userId: Id<"users">,
   otherUserId: Id<"users">,
 ) {
-  if (await pairPending(ctx, userId, otherUserId))
-    throw new LedgerReviewRequired();
   const { entries, balance } = await readVerifiedLedger(
     ctx,
     userId,

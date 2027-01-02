@@ -79,7 +79,7 @@ export function participantRows(
   userId: Id<"users">,
   otherUserId?: Id<"users">,
 ) {
-  // Exact pair totals and the migration check must not truncate share rows.
+  // Exact pair totals and pending import checks must not truncate share rows.
   // eslint-disable-next-line @convex-dev/no-collect-in-query
   return ctx.db
     .query("user_expenses")
@@ -104,8 +104,8 @@ export async function pairPending(
   for (const id of pendingA) {
     if (!pendingB.has(id)) continue;
     const expense = await ctx.db.get("expenses", id);
-    if (!expense) continue;
-    if (expense.indexState !== undefined) throw new LedgerReviewRequired();
+    if (!expense || expense.indexState !== undefined)
+      throw new LedgerReviewRequired();
     return true;
   }
   // A partial import can leave only one side linked.

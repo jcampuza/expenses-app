@@ -8,7 +8,7 @@ import {
   sharedExpenseItem,
 } from "./queries";
 import { findConnectionBetweenUsers, markLedgerChanged } from "./ledger";
-import { getMeDocument, getExpensesByUserId } from "./helpers";
+import { getMeDocument } from "./helpers";
 import { paginationOptsValidator } from "convex/server";
 import { calculateExpenseAmounts } from "../shared/expenseAmounts";
 import {
@@ -37,17 +37,6 @@ const updateExpenseValidator = v.object({
   connectionId: v.id("user_connections"),
   paidBy: v.id("users"),
   splitEqually: v.boolean(),
-});
-
-// Get all expenses where the current user is either the owner or a participant
-export const getMyExpenses = query({
-  args: {},
-  handler: async (ctx) => {
-    const me = await getMeDocument(ctx);
-    const expenses = await getExpensesByUserId(ctx, me._id);
-
-    return { expenses };
-  },
 });
 
 async function requireParticipants(
@@ -108,7 +97,7 @@ export const searchSharedExpenses = query({
     const pairKey = participantKey(userId, otherUserId);
     const paidBy =
       payer === "mine" ? userId : payer === "theirs" ? otherUserId : undefined;
-    // Never show a partial history while the migration is running.
+    // Never show a partial history during an import.
     const indexing = await pairPending(ctx, userId, otherUserId);
     // Mirror Convex's tokenizer and stay within its 16-term limit.
     const terms = (search.match(/[\p{Alphabetic}\p{N}]+/gu) ?? [])

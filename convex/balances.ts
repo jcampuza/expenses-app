@@ -1,8 +1,7 @@
 import { v } from "convex/values";
 import { internalMutation } from "./_generated/server";
-import { pairPending, LedgerReviewRequired } from "./expenseIndex";
 import { balanceValue } from "./ledger";
-import { verifiedBalance } from "./queries";
+import { readVerifiedLedger } from "./queries";
 
 // One connection per transaction. Concurrent expense writes conflict with
 // this read set, so Convex retries against the new ledger before committing.
@@ -11,10 +10,12 @@ export const reconcile = internalMutation({
   handler: async (ctx, { connectionId, dryRun }) => {
     const connection = await ctx.db.get("user_connections", connectionId);
     if (!connection) throw new Error("Connection not found");
-    const { inviterUserId, inviteeUserId, inviterBalance } = connection;
-    if (await pairPending(ctx, inviterUserId, inviteeUserId))
-      throw new LedgerReviewRequired();
-    const verified = await verifiedBalance(ctx, connection);
+    const { inviterBalance, inviterUserId, inviteeUserId } = connection;
+    const { balance: verified } = await readVerifiedLedger(
+      ctx,
+      inviterUserId,
+      inviteeUserId,
+    );
     const matches =
       !!inviterBalance &&
       inviterBalance.count === verified.count &&

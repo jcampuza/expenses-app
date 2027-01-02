@@ -87,7 +87,7 @@ Notes:
 ### Connections and Invitations
 
 - `connections.getConnectedUsers`: Lists all paired users for the current user, with computed total balance per connection.
-- `connections.getConnectionById`: Returns connection details.
+- `connections.deleteConnection`: Verifies the selected pair's ledger and checks for extra shares before atomically deleting the connection, expenses and shares. Repair pending or inconsistent records first.
 - `invitations.getInvitation`: Validates an invitation token and returns inviter info.
 - `invitations.acceptInvitation`: Marks invitation as used and inserts `user_connections`.
 - `invitations.deleteExpiredInvitations` (internal): Used by cron to expire old invites.
@@ -102,7 +102,6 @@ Notes:
 - `expenses.updateExpense`:
   - Changing currency requires a new amount. An unchanged original amount and currency preserve the original conversion. Amount-only updates use the previous input currency. Writes preserve the explicit split choice even at zero.
   - Patches the `expenses` row and updates `user_expenses` amounts.
-- `expenses.getMyExpenses`: Convenience query for the current user’s expenses.
 - `expenses.getSharedExpenses`: Older tabs and frontend rollback can request the full history. The endpoint uses the same pair indexes and validation as reconciliation. New clients use the summary and cursor queries.
 - `expenses.getSharedSummary`: Returns the other participant, full balance and `ledgerVersion`. Summary, dashboard and MCP share `pairBalance`. With no pending shares, each initialized pair costs a constant number of reads; listing connections scales with connection count. Pending or quarantined pairs are unavailable. When indexing is complete but a repair invalidated the saved total, a verified pair scan supplies it until reconciliation. The dashboard opts into nullable balances via `allowUnavailable`; a ledger needing review suppresses the net total without hiding healthy pairs. Old clients fail closed. MCP represents unavailable balances with a null amount and `unavailable` direction.
 - `ledger.markLedgerChanged`: Add, edit and delete update the connection's signed USD balance and revision in the same transaction as the expense and shares. The invitee sees the inverse. The accumulated floating-point correction preserves fractional cents; rounding happens at display. Backfill invalidates affected totals. Expenses and shares remain authoritative. Direct database edits bypass maintenance: pause access for imports, invalidate affected totals first, reindex and reconcile before reopening. Run the audit below after imports, repairs or changes to accounting logic. There is no nightly scan.

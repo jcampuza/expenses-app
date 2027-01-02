@@ -357,6 +357,58 @@ test("searchSharedExpenses paginates in date order and validates args", async ()
   expect((await all(alice.client, id, "q".repeat(100))).items).toEqual([]);
 });
 
+test("removing a connection reads only that pair and leaves other histories intact", async () => {
+  const t = convexTest({
+    schema,
+    modules,
+    transactionLimits: { documentsRead: 15 },
+  });
+  const { alice, bob, id, a } = await makePair(t);
+  const charlie = await createUser(t, "user_charlie", "Charlie");
+  const ac = await connect(alice.client, charlie.client, charlie.userId);
+  const expense = await add(alice.client, id, a);
+  for (let i = 0; i < 20; i++) await add(alice.client, ac, a);
+  await bob.client.mutation(api.connections.deleteConnection, {
+    connectionId: id,
+  });
+  expect(await bob.client.query(connected, {})).toEqual([]);
+  expect((await sum(charlie.client, ac)).totalBalance).toBe(-1000);
+  await t.run(async (ctx) => {
+    expect(await ctx.db.get("expenses", expense._id)).toBeNull();
+    expect(
+      await ctx.db
+        .query("user_expenses")
+        .withIndex("by_expense", (q) => q.eq("expenseId", expense._id))
+        .first(),
+    ).toBeNull();
+  });
+});
+
+test("connection removal aborts on an extra share outside the pair", async () => {
+  const t = makeTest();
+  const { alice, id, a } = await makePair(t);
+  const charlie = await createUser(t, "user_charlie", "Charlie");
+  const expense = await add(alice.client, id, a);
+  await t.run((ctx) =>
+    ctx.db.insert("user_expenses", {
+      expenseId: expense._id,
+      userId: charlie.userId,
+      amountOwed: 0,
+      amountPaid: 0,
+    }),
+  );
+  await expect(
+    alice.client.mutation(api.connections.deleteConnection, {
+      connectionId: id,
+    }),
+  ).rejects.toThrow(/two distinct/);
+  await t.run(async (ctx) => {
+    expect(await ctx.db.get("user_connections", id)).toBeTruthy();
+    expect(await ctx.db.get("expenses", expense._id)).toBeTruthy();
+    expect(await ctx.db.query("user_expenses").take(4)).toHaveLength(3);
+  });
+});
+
 test("pending and quarantined expenses only block their own pair", async () => {
   const t = makeTest();
   const { alice, a, id } = await makePair(t);
@@ -381,6 +433,11 @@ test("pending and quarantined expenses only block their own pair", async () => {
     return expenseId;
   });
   expect((await page(alice.client, ac)).indexing).toBe(true);
+  await expect(
+    alice.client.mutation(api.connections.deleteConnection, {
+      connectionId: ac,
+    }),
+  ).rejects.toThrow(/requires review/);
   expect((await page(alice.client, id)).page).toHaveLength(1);
   const result = await t.mutation(internal.expenseIndex.backfill, {
     dryRun: false,
@@ -403,6 +460,10 @@ test("pending and quarantined expenses only block their own pair", async () => {
   await expect(alice.client.query(connected, {})).rejects.toThrow(
     /requires review/,
   );
+  await t.run((ctx) => ctx.db.delete("expenses", broken));
+  await expect(sum(alice.client, ac)).rejects.toThrow(/requires review/);
+  await expect(sum(charlie.client, ac)).rejects.toThrow(/requires review/);
+  expect((await sum(alice.client, id)).totalBalance).toBe(50);
 });
 
 test("quarantine clears all stale links, including fourth and later participants", async () => {
