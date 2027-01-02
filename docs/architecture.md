@@ -113,6 +113,8 @@ Notes:
 
 ### Expense index rollout
 
+**Rollback boundary for #55:** Keep the current Convex backend and use a frontend that sends `expectedRevision` for edits and deletes. A frontend older than #55 can still read the ledger, but cannot edit or delete an expense after its first revision. Reloading that older deployment will not restore those operations. If no compatible rollback exists, fix forward or redeploy the last working UI with the #55 revision handling retained. Never disable the stale-write check to accommodate an older client.
+
 Production and shared preview completed the [#51 rollout](https://github.com/jcampuza/expenses-app/blob/7cab1ceb426a4e6b613919a12feb54b76dca31a4/docs/architecture.md#expense-index-rollout). For an older deployment that must stay available during backfill, use that pinned backend and procedure first, substituting the intended deployment in every command. [MCP staging](vercel-mcp.md#reproduce-a-deployment) has a separate gateway-first release. Vercel frontend rollback leaves Convex and its data in place.
 
 For imports and repairs, verify the target, take a private backup and record counts and balances before writes. Use an authenticated CLI without a deploy key. Replace `<target>` and `<id>` below.

@@ -225,6 +225,14 @@ const client = {
   async mutation(mutation: FunctionReference<"mutation">, args: unknown) {
     const name = getFunctionName(mutation);
     setLastMutation({ name, args });
+    if (params.has("holdAdd") && name === "expenses:addExpense") {
+      await new Promise<void>((resolve) =>
+        window.addEventListener("fixture:finish-add", () => resolve(), {
+          once: true,
+        }),
+      );
+      params.delete("holdAdd");
+    }
     if (
       params.has("duplicate") &&
       name === "expenses:addExpense" &&

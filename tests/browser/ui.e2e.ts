@@ -146,6 +146,39 @@ for (const user of ["me", "other"] as const) {
   }
 }
 
+test("a queued add can be dismissed without a late duplicate prompt", async ({
+  page,
+}) => {
+  await page.goto("/tests/browser/index.html?holdAdd&duplicate");
+  const trigger = page.getByRole("button", {
+    name: "Add Expense",
+    exact: true,
+  });
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "Add Expense" });
+  await dialog.getByLabel("Total Cost").fill("10");
+  await dialog.getByLabel("Name", { exact: true }).fill("Coffee");
+  await dialog
+    .getByRole("button", { name: "Add expense", exact: true })
+    .click();
+  await expect(dialog.getByText(/continue in the background/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Close dialog" }).click();
+  await expect(dialog).not.toBeVisible();
+  await trigger.click();
+  await expect(dialog).not.toBeVisible();
+  let prompts = 0;
+  page.on("dialog", async (d) => {
+    prompts++;
+    await d.dismiss();
+  });
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("fixture:finish-add")),
+  );
+  await trigger.click();
+  await expect(dialog).toBeVisible();
+  expect(prompts).toBe(0);
+});
+
 test("duplicate warning preserves the draft and retries the same request only after confirmation", async ({
   page,
 }) => {
