@@ -173,7 +173,7 @@ test("saved balances follow payer and split edits, deletion, audit and repair", 
   expect((await sum(alice.client, id)).totalBalance).toBe(0);
 });
 
-test("migration verifies balances after every batch including a live write", async () => {
+test("partial imports never expose a partial balance, even with a live write", async () => {
   const t = convexTest({ schema, modules, transactionLimits: true });
   const { alice, bob, id, a, b } = await makePair(t);
   await t.run((ctx) =>
@@ -207,10 +207,16 @@ test("migration verifies balances after every batch including a live write", asy
     });
     expect(result.more).toBe(i !== 11);
     if (i === 5) await add(bob.client, id, b, { totalCost: 20 });
-    expect((await sum(alice.client, id)).totalBalance).toBe(
-      569 * 5.005 - (i >= 5 ? 10 : 0),
-    );
+    if (result.more) {
+      await expect(sum(alice.client, id)).rejects.toThrow(/requires review/);
+      await expect(old(bob.client, id)).rejects.toThrow(/requires review/);
+      expect(
+        (await alice.client.query(connected, { allowUnavailable: true }))[0]
+          .totalBalance,
+      ).toBeNull();
+    }
   }
+  expect((await sum(alice.client, id)).totalBalance).toBe(569 * 5.005 - 10);
   expect(await audit()).toEqual({ status: "missing", count: 570 });
   expect((await audit(false)).status).toBe("rebuilt");
   expect((await audit()).status).toBe("verified");
@@ -219,6 +225,28 @@ test("migration verifies balances after every batch including a live write", asy
   );
 }, 15000);
 const old = (c: Reader, id: Cid) => c.query(oldQ, { connectionId: id });
+test("compatibility history reads only the selected pair's indexed records", async () => {
+  const t = convexTest({
+    schema,
+    modules,
+    transactionLimits: { documentsRead: 15 },
+  });
+  const { alice, bob, id, a } = await makePair(t);
+  const charlie = await createUser(t, "user_charlie", "Charlie");
+  const ac = await connect(alice.client, charlie.client, charlie.userId);
+  await add(alice.client, id, a, { name: "Shared" });
+  for (let i = 0; i < 20; i++)
+    await add(alice.client, ac, a, { name: "Other pair" });
+  for (const [client, total] of [
+    [alice.client, 50],
+    [bob.client, -50],
+  ] as const) {
+    const ledger = await old(client, id);
+    expect(ledger.items.map((row) => row.expense.name)).toEqual(["Shared"]);
+    expect(ledger.totalBalance).toBe(total);
+    expect(ledger.items[0].balance).toBe(total);
+  }
+});
 const names = (xs: Item[]) => xs.map((x) => x.expense.name);
 const byId = (xs: Item[], id: string) => xs.find((x) => x.expense._id === id);
 const page = (
@@ -435,8 +463,10 @@ test("one-sided and orphaned share imports cannot silently change totals", async
   });
   expect((await sum(alice.client, id)).totalBalance).toBe(50);
   await t.run((ctx) => ctx.db.delete("expenses", expense._id));
-  for (const reader of [alice.client, bob.client])
+  for (const reader of [alice.client, bob.client]) {
     await expect(sum(reader, id)).rejects.toThrow(/requires review/);
+    await expect(old(reader, id)).rejects.toThrow(/requires review/);
+  }
 });
 
 test("ledger version invalidates navigation on another participant's writes", async () => {

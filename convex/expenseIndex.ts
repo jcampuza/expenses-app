@@ -46,10 +46,6 @@ export class LedgerReviewRequired extends Error {
   }
 }
 
-export function assertNotQuarantined(expense: Doc<"expenses">) {
-  if (expense.indexState === "quarantined") throw new LedgerReviewRequired();
-}
-
 export function validLedgerEntry(
   expense: Doc<"expenses">,
   shares: Doc<"user_expenses">[],
@@ -109,8 +105,7 @@ export async function pairPending(
     if (!pendingB.has(id)) continue;
     const expense = await ctx.db.get("expenses", id);
     if (!expense) continue;
-    assertNotQuarantined(expense);
-    if (expense.indexState === "ready") throw new LedgerReviewRequired();
+    if (expense.indexState !== undefined) throw new LedgerReviewRequired();
     return true;
   }
   // A partial import can leave only one side linked.

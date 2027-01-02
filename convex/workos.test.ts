@@ -346,10 +346,9 @@ test("legacy indexing is gated, resumable and preserves the ledger", async () =>
   expect(
     await t.mutation(internal.expenseIndex.backfill, { dryRun: true }),
   ).toEqual({ count: 1, more: false, invalid: [] });
-  expect(
-    (await alice.query(api.expenses.getSharedSummary, { connectionId }))
-      .totalBalance,
-  ).toBe(40);
+  await expect(
+    alice.query(api.expenses.getSharedSummary, { connectionId }),
+  ).rejects.toThrow(/requires review/);
   expect(await search()).toMatchObject({ indexing: true, page: [] });
   expect(
     await t.mutation(internal.expenseIndex.backfill, { dryRun: false }),
@@ -361,6 +360,10 @@ test("legacy indexing is gated, resumable and preserves the ledger", async () =>
     connectionId,
     dryRun: false,
   });
+  expect(
+    (await alice.query(api.expenses.getSharedSummary, { connectionId }))
+      .totalBalance,
+  ).toBe(40);
   const after = await dataState(t);
   expect(after.expenses).toEqual(before.expenses);
   expect(after.shares).toEqual(before.shares);

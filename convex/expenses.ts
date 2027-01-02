@@ -5,6 +5,7 @@ import {
   assertUsersConnection,
   getUsersSharedExpenses,
   pairBalance,
+  sharedExpenseItem,
 } from "./queries";
 import { findConnectionBetweenUsers, markLedgerChanged } from "./ledger";
 import { getMeDocument, getExpensesByUserId } from "./helpers";
@@ -22,7 +23,6 @@ import {
   validLedgerEntry,
   LedgerReviewRequired,
   pairPending,
-  publicShare,
 } from "./expenseIndex";
 
 // Validator for updating an expense
@@ -162,19 +162,14 @@ export const searchSharedExpenses = query({
           userBExpense.userId !== otherUserId
         )
           throw new Error("Expense does not belong to this connection");
-        return {
-          expense: publicExpense(expense),
-          userAExpense: publicShare(userAExpense),
-          userBExpense: publicShare(userBExpense),
-          balance: userAExpense.amountPaid - userAExpense.amountOwed,
-        };
+        return sharedExpenseItem(expense, userAExpense, userBExpense);
       }),
     );
     return { ...result, page, indexing, ledgerVersion };
   },
 });
 
-// Retained for previously deployed clients during the migration.
+// Keep the original response shape for open tabs and frontend rollback.
 export const getSharedExpenses = query({
   args: { connectionId: v.id("user_connections") },
   handler: async (ctx, args) => {
@@ -188,10 +183,11 @@ export const getSharedExpenses = query({
       throw new Error("Other user not found");
     }
 
-    const sharedExpenses = await getUsersSharedExpenses(ctx, {
-      userIdA: userId,
-      userIdB: otherUserId,
-    });
+    const sharedExpenses = await getUsersSharedExpenses(
+      ctx,
+      userId,
+      otherUserId,
+    );
 
     return {
       user: { _id: otherUser._id, name: otherUser.name },

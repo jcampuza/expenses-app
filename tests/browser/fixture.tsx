@@ -199,8 +199,6 @@ function queryValue(name: string, args: unknown) {
       return clone(sharedSummary());
     case "expenses:searchSharedExpenses":
       return clone(searchSharedExpenses(args as SearchArgs));
-    case "expenses:getSharedExpenses":
-      return clone({ ...sharedSummary(), items: sharedItems });
   }
 }
 
