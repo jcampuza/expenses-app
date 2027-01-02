@@ -31,6 +31,7 @@ type Env = {
   readonly CONVEX_CLOUD_URL: string;
   readonly CONVEX_SITE_URL: string;
   readonly FX_RATES_API_KEY: string | undefined;
+  readonly MCP_SEARCH_SUBJECT: string | undefined;
 };
 
 /**

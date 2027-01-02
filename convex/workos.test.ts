@@ -8,6 +8,7 @@ import {
   workosIssuer,
 } from "../shared/workos";
 import { api, internal } from "./_generated/api";
+import { chatGPTClient } from "../shared/mcp";
 import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
 
@@ -137,6 +138,79 @@ test("delegated balances resolve only the deployment's exact subject and match t
     );
   }
   expect((await t.fetch("/balances")).status).toBe(404);
+});
+
+test("MCP search requires a staging grant, exact client and unique connected account", async () => {
+  const t = makeTest();
+  const { a, connectionId } = await seed(t);
+  const search = (
+    input: object = {},
+    subject = "user_alice",
+    clientId = chatGPTClient,
+  ) =>
+    t.query(internal.mcp.search, {
+      subject,
+      clientId,
+      input: JSON.stringify({ person: "bob", ...input }),
+    });
+  vi.stubEnv("MCP_SEARCH_SUBJECT", "user_alice");
+  vi.stubEnv("CONVEX_CLOUD_URL", productionUrl);
+  expect(await search()).toBeNull();
+  vi.stubEnv("CONVEX_CLOUD_URL", mcpTrialUrl);
+  expect(await search()).toBeNull();
+  const tokenIdentifier = `${workosIssuer(workosClientId(mcpTrialUrl))}|user_alice`;
+  await t.run((ctx) => ctx.db.patch("users", a, { tokenIdentifier }));
+  vi.stubEnv("MCP_SEARCH_SUBJECT", undefined);
+  expect(await search()).toBeNull();
+  vi.stubEnv("MCP_SEARCH_SUBJECT", "user_alice");
+  expect(await search({}, "user_alice", "different")).toBeNull();
+  expect(await search({}, "user_bob")).toBeNull();
+  expect(await search({ person: "Taylor" })).toBe("no_match");
+  await expect(search({ limit: 26 })).rejects.toThrow();
+  await expect(search({ subject: "user_bob" })).rejects.toThrow();
+  const first = await search({ limit: 1 });
+  if (!first || typeof first === "string" || !first.next)
+    throw new Error("Missing continuation");
+  expect(first.expenses).toEqual([
+    {
+      name: "Taxi",
+      date: "2026-01-02",
+      payer: "theirs",
+      totalUSD: 20,
+      myShareUSD: 10,
+      original: { amount: 400, currency: "MXN" },
+      category: null,
+    },
+  ]);
+  const second = await search({ limit: 1, next: first.next });
+  expect(second).toMatchObject({
+    expenses: [{ name: "Dinner", payer: "mine", myShareUSD: 50 }],
+    next: null,
+  });
+  expect(await search({ search: "Din", payer: "mine" })).toEqual(second);
+  expect(await search({ search: "Din", payer: "theirs" })).toEqual({
+    expenses: [],
+    next: null,
+  });
+  await t.run((ctx) =>
+    ctx.db.patch("user_connections", connectionId, {
+      ledgerVersion: first.next!.ledgerVersion + 1,
+    }),
+  );
+  expect(await search({ next: first.next })).toBe("changed");
+  await t.run(async (ctx) => {
+    const other = await ctx.db.insert("users", {
+      name: "Bob",
+      email: "b@example.com",
+      tokenIdentifier: "different",
+    });
+    await ctx.db.insert("user_connections", {
+      inviterUserId: other,
+      inviteeUserId: a,
+      acceptedAt: "2026-01-01",
+    });
+  });
+  expect(await search()).toBe("no_match");
 });
 
 test("auth config trusts only the production WorkOS issuer", async () => {

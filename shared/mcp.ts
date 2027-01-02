@@ -8,6 +8,7 @@ export const balanceApi = `${mcpTrialUrl.replace(".cloud", ".site")}/balances`;
 export const issuer = "https://silky-nebula-42-staging.authkit.app";
 export const exchangeClient = "client_01MB9K9JTR9X6WS9W0ZS4CXB73";
 export const scope = "balances:read";
+export const chatGPTClient = "https://chatgpt.com/oauth/client.json";
 
 const keys = createRemoteJWKSet(new URL(`${issuer}/oauth2/jwks`));
 
@@ -34,6 +35,7 @@ export async function verifyUser(request: Request, audience: string) {
   return {
     token,
     subject: payload.sub,
+    clientId: payload.client_id,
     allowed:
       typeof payload.scope === "string" &&
       payload.scope.split(" ").includes(scope),

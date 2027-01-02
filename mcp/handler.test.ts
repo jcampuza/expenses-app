@@ -3,6 +3,7 @@ import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterEach, expect, test, vi } from "vitest";
 import {
   balanceApi,
+  chatGPTClient,
   exchangeClient,
   gateway,
   issuer,
@@ -29,7 +30,14 @@ const sign = (audience: string, claims: Record<string, unknown> = {}) =>
     .setExpirationTime("5m")
     .sign(pair.privateKey);
 
-function request(token?: string, origin?: string) {
+function request(
+  token?: string,
+  origin?: string,
+  params: { name: string; arguments: object } = {
+    name: "get_balance",
+    arguments: {},
+  },
+) {
   return new Request(resource, {
     method: "POST",
     headers: {
@@ -42,7 +50,7 @@ function request(token?: string, origin?: string) {
       jsonrpc: "2.0",
       id: 1,
       method: "tools/call",
-      params: { name: "get_balance", arguments: {} },
+      params,
     }),
   });
 }
@@ -59,7 +67,11 @@ function mockProvider() {
       new Headers(init?.headers).get("authorization") ===
         "Bearer delegated-token"
     )
-      return Response.json([{ name: "Robin", totalBalance: -29.105 }]);
+      return Response.json(
+        init?.method === "POST"
+          ? { expenses: [], next: null }
+          : [{ name: "Robin", totalBalance: -29.105 }],
+      );
     throw new Error("Unexpected outbound request");
   });
   vi.stubGlobal("fetch", outbound);
@@ -139,6 +151,34 @@ test("the tool exchanges the caller token and sends only the delegated token to 
   expect(params.get("resource")).toBe(balanceApi);
   expect(params.get("subject_token")).toBe(token);
   expect(outbound.mock.calls.at(-1)?.[0]).toBe(balanceApi);
+});
+
+test("only ChatGPT can invoke search and only validated filters reach the delegated API", async () => {
+  const outbound = mockProvider();
+  const args = { person: "Robin", payer: "theirs", search: "dinner" };
+  const invoke = async (client_id: string, input: object) =>
+    (
+      await handleMcp(
+        request(await sign(resource, { client_id }), undefined, {
+          name: "search_expenses",
+          arguments: input,
+        }),
+      )
+    ).text();
+  await invoke("other", args);
+  await invoke(chatGPTClient, { ...args, limit: 100 });
+  expect(
+    outbound.mock.calls.filter(([url]) => url === balanceApi),
+  ).toHaveLength(0);
+  expect(await invoke(chatGPTClient, args)).toContain("expenses");
+  const [url, init] = outbound.mock.calls.at(-1)!;
+  expect(url).toBe(balanceApi);
+  expect(init?.method).toBe("POST");
+  if (typeof init?.body !== "string") throw new Error("Missing JSON input");
+  expect(JSON.parse(init.body)).toEqual(args);
+  expect(new Headers(init?.headers).get("authorization")).toBe(
+    "Bearer delegated-token",
+  );
 });
 
 test("unavailable ledgers do not hide other balances or look settled", () => {
